@@ -242,6 +242,17 @@ async function resolveAudioStream(videoId) {
       20000
     );
   } catch {
+    // The second yt-dlp pass uses a slower client set. It only helps when we
+    // have a logged-in session; without cookies it hits the same IP block and
+    // just makes the player spinner run longer, so skip straight to Piped.
+    if (!COOKIES_PATH) {
+      const piped = await resolveViaPiped(videoId);
+      if (piped) {
+        streamCache.set(videoId, piped);
+        return piped;
+      }
+      throw new Error('YouTube is blocking this server IP. Set YOUTUBE_COOKIES on the server.');
+    }
     try {
       stdout = await runYtDlp(
         [
