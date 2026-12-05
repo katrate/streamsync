@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -16,6 +17,8 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
   late final TabController _tabController;
   final TextEditingController _searchController = TextEditingController();
   double? _dragSeekSec;
+  String? _toastText;
+  Timer? _toastTimer;
 
   @override
   void initState() {
@@ -25,9 +28,18 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
 
   @override
   void dispose() {
+    _toastTimer?.cancel();
     _tabController.dispose();
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _showTopToast(String message) {
+    _toastTimer?.cancel();
+    setState(() => _toastText = message);
+    _toastTimer = Timer(const Duration(milliseconds: 2400), () {
+      if (mounted) setState(() => _toastText = null);
+    });
   }
 
   String _formatDuration(Duration d) {
@@ -43,13 +55,7 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
 
   void _copyText(String text, String label) {
     Clipboard.setData(ClipboardData(text: text));
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(label),
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 2),
-      ),
-    );
+    _showTopToast(label);
   }
 
   void _showShareDialog(RoomController ctrl, String code, bool hasPin) {
@@ -131,13 +137,7 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         ctrl.clearNotice();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(notice),
-            behavior: SnackBarBehavior.floating,
-            duration: const Duration(seconds: 2),
-          ),
-        );
+        _showTopToast(notice);
       });
     }
 
@@ -250,36 +250,76 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
                 ],
               ),
       ),
-      body: Column(
+      body: Stack(
         children: [
-          Expanded(
-            child: isWide
-                ? Row(
-                    children: [
-                      Expanded(flex: 3, child: _buildSearchTab(ctrl)),
-                      VerticalDivider(width: 1, color: Colors.white.withValues(alpha: 0.08)),
-                      Expanded(
-                        flex: 2,
-                        child: Column(
-                          children: [
-                            Expanded(child: _buildQueueTab(ctrl, queue)),
-                            Divider(height: 1, color: Colors.white.withValues(alpha: 0.08)),
-                            Expanded(child: _buildPeopleTab(ctrl, members)),
-                          ],
+          Column(
+            children: [
+              Expanded(
+                child: isWide
+                    ? Row(
+                        children: [
+                          Expanded(flex: 3, child: _buildSearchTab(ctrl)),
+                          VerticalDivider(width: 1, color: Colors.white.withValues(alpha: 0.08)),
+                          Expanded(
+                            flex: 2,
+                            child: Column(
+                              children: [
+                                Expanded(child: _buildQueueTab(ctrl, queue)),
+                                Divider(height: 1, color: Colors.white.withValues(alpha: 0.08)),
+                                Expanded(child: _buildPeopleTab(ctrl, members)),
+                              ],
+                            ),
+                          ),
+                        ],
+                      )
+                    : TabBarView(
+                        controller: _tabController,
+                        children: [
+                          _buildSearchTab(ctrl),
+                          _buildQueueTab(ctrl, queue),
+                          _buildPeopleTab(ctrl, members),
+                        ],
+                      ),
+              ),
+              _buildPlayerBar(ctrl, state),
+            ],
+          ),
+          Positioned(
+            top: 10,
+            left: 16,
+            right: 16,
+            child: IgnorePointer(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 220),
+                child: _toastText == null
+                    ? const SizedBox.shrink()
+                    : Center(
+                        key: ValueKey(_toastText),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF1B2131).withValues(alpha: 0.95),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.35),
+                                blurRadius: 12,
+                                offset: const Offset(0, 4),
+                              ),
+                            ],
+                          ),
+                          child: Text(
+                            _toastText!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+                          ),
                         ),
                       ),
-                    ],
-                  )
-                : TabBarView(
-                    controller: _tabController,
-                    children: [
-                      _buildSearchTab(ctrl),
-                      _buildQueueTab(ctrl, queue),
-                      _buildPeopleTab(ctrl, members),
-                    ],
-                  ),
+              ),
+            ),
           ),
-          _buildPlayerBar(ctrl, state),
         ],
       ),
     );
