@@ -82,14 +82,19 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
-    var id = prefs.getString('streamsync_client_id');
-    if (id == null || id.length < 16) {
-      final rng = Random.secure();
-      const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-';
-      id = 's_${List.generate(24, (_) => chars[rng.nextInt(chars.length)]).join()}';
-      await prefs.setString('streamsync_client_id', id);
+    final rng = Random.secure();
+    const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-';
+    if (kIsWeb) {
+      // Per-tab session ID on Web so opening an invite link in a new tab doesn't hijack the first tab.
+      _clientId = 'w_${List.generate(24, (_) => chars[rng.nextInt(chars.length)]).join()}';
+    } else {
+      var id = prefs.getString('streamsync_client_id');
+      if (id == null || id.length < 16) {
+        id = 's_${List.generate(24, (_) => chars[rng.nextInt(chars.length)]).join()}';
+        await prefs.setString('streamsync_client_id', id);
+      }
+      _clientId = id;
     }
-    _clientId = id;
     _displayName = prefs.getString('streamsync_name') ?? 'Listener';
     notifyListeners();
     updateService.checkForUpdatesInBackground();
@@ -194,7 +199,16 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     _pinError = null;
     final cleanPin = (pin ?? '').trim();
     _pendingPin = cleanPin.isEmpty ? null : cleanPin;
-    final trimmed = codeOrIp.trim().toUpperCase();
+
+    var rawInput = codeOrIp.trim();
+    if (rawInput.contains('room=')) {
+      final parsed = Uri.tryParse(rawInput);
+      final roomParam = parsed?.queryParameters['room'];
+      if (roomParam != null && roomParam.trim().isNotEmpty) {
+        rawInput = roomParam.trim();
+      }
+    }
+    final trimmed = rawInput.toUpperCase();
 
     // 6-char codes connect to the Render cloud server (works from anywhere on Web, APK, EXE, IPA);
     // 7+ char codes or IP:PORT connect to a local Wi-Fi / hotspot P2P host.
@@ -340,6 +354,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     final type = msg['type'] as String? ?? '';
     if (type == 'error') {
       final errCode = msg['code'] as String? ?? '';
+      final errMsg = msg['message'] as String? ?? 'Connection error';
       if (errCode == 'PIN_REQUIRED' || errCode == 'INVALID_PIN') {
         _pinPromptNeeded = true;
         _pinError = errCode == 'INVALID_PIN' ? 'Incorrect PIN. Please try again.' : null;
@@ -347,9 +362,15 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
         notifyListeners();
         return;
       }
-      _errorMessage = msg['message'] as String? ?? 'Connection error';
+      if (_roomState != null && !errMsg.toLowerCase().contains('not found')) {
+        _notice = errMsg;
+        notifyListeners();
+        return;
+      }
+      _errorMessage = errMsg;
       _activeCode = null;
       _activeEndpoint = null;
+      _roomState = null;
       _isConnected = false;
       notifyListeners();
       return;
