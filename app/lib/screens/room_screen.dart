@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import '../models/track.dart';
 import '../services/room_controller.dart';
 
@@ -40,13 +41,84 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
     return '$mins:${secs.toString().padLeft(2, '0')}';
   }
 
-  void _copyRoomCode(String code) {
-    Clipboard.setData(ClipboardData(text: code));
+  void _copyText(String text, String label) {
+    Clipboard.setData(ClipboardData(text: text));
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('Room code "$code" copied'),
+        content: Text(label),
         behavior: SnackBarBehavior.floating,
         duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  void _showShareDialog(RoomController ctrl, String code, bool hasPin) {
+    final invite = ctrl.inviteUrl;
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF131722),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Row(
+          children: [
+            const Text('Invite Friends', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+            if (hasPin) ...[
+              const SizedBox(width: 8),
+              const Icon(Icons.lock_rounded, size: 16, color: Color(0xFF94A0B8)),
+            ],
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: QrImageView(
+                data: invite.isNotEmpty ? invite : code,
+                version: QrVersions.auto,
+                size: 180,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              code,
+              style: const TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 3,
+              ),
+            ),
+            if (hasPin)
+              const Padding(
+                padding: EdgeInsets.only(top: 4),
+                child: Text(
+                  'PIN protected room',
+                  style: TextStyle(fontSize: 12, color: Color(0xFF94A0B8)),
+                ),
+              ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              _copyText(code, 'Room code "$code" copied');
+              Navigator.of(ctx).pop();
+            },
+            child: const Text('Copy Code'),
+          ),
+          if (invite != code && invite.isNotEmpty)
+            ElevatedButton(
+              onPressed: () {
+                _copyText(invite, 'Invite link copied');
+                Navigator.of(ctx).pop();
+              },
+              child: const Text('Copy Link'),
+            ),
+        ],
       ),
     );
   }
@@ -92,7 +164,7 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
             ),
             const SizedBox(width: 10),
             InkWell(
-              onTap: () => _copyRoomCode(code),
+              onTap: () => _showShareDialog(ctrl, code, state?.hasPin ?? false),
               borderRadius: BorderRadius.circular(999),
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -104,6 +176,10 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    if (state?.hasPin ?? false) ...[
+                      const Icon(Icons.lock_rounded, size: 12, color: Color(0xFF94A0B8)),
+                      const SizedBox(width: 4),
+                    ],
                     const Text(
                       'ROOM ',
                       style: TextStyle(fontSize: 11, color: Color(0xFF94A0B8)),
@@ -113,7 +189,7 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
                       style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(width: 6),
-                    const Icon(Icons.copy_rounded, size: 14, color: Color(0xFF94A0B8)),
+                    const Icon(Icons.qr_code_rounded, size: 15, color: Color(0xFF94A0B8)),
                   ],
                 ),
               ),
@@ -121,6 +197,30 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
           ],
         ),
         actions: [
+          if (ctrl.isHost)
+            IconButton(
+              onPressed: () => ctrl.setHostOnlyControls(!(state?.hostOnlyControls ?? false)),
+              tooltip: (state?.hostOnlyControls ?? false)
+                  ? 'Host-only lock ON (tap to unlock)'
+                  : 'Lock playback to host only',
+              icon: Icon(
+                (state?.hostOnlyControls ?? false)
+                    ? Icons.lock_rounded
+                    : Icons.lock_open_rounded,
+                size: 19,
+                color: (state?.hostOnlyControls ?? false)
+                    ? const Color(0xFF6366F1)
+                    : const Color(0xFF94A0B8),
+              ),
+            )
+          else if (state?.hostOnlyControls ?? false)
+            const Padding(
+              padding: EdgeInsets.only(right: 6),
+              child: Tooltip(
+                message: 'Host locked playback controls',
+                child: Icon(Icons.lock_rounded, size: 17, color: Color(0xFFF59E0B)),
+              ),
+            ),
           Center(
             child: Padding(
               padding: const EdgeInsets.only(right: 6),
@@ -240,6 +340,7 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
                       final track = ctrl.searchResults[i];
                       return _TrackCard(
                         track: track,
+                        canPlayNow: ctrl.canControlPlayback,
                         onPlay: () => ctrl.playTrack(track),
                         onQueue: () => ctrl.addToQueue(track),
                       );
@@ -261,13 +362,19 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
         ),
       );
     }
-    return ListView.separated(
+    return ReorderableListView.builder(
       padding: const EdgeInsets.all(14),
       itemCount: queue.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      buildDefaultDragHandles: false,
+      onReorder: (oldIndex, newIndex) {
+        if (!ctrl.canControlPlayback) return;
+        ctrl.reorderQueue(oldIndex, newIndex);
+      },
       itemBuilder: (_, i) {
         final track = queue[i];
         return Container(
+          key: ValueKey('${track.id}_$i'),
+          margin: const EdgeInsets.only(bottom: 8),
           padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(
             color: const Color(0xFF131722),
@@ -276,6 +383,14 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
           ),
           child: Row(
             children: [
+              if (ctrl.canControlPlayback)
+                ReorderableDragStartListener(
+                  index: i,
+                  child: const Padding(
+                    padding: EdgeInsets.only(right: 8, left: 2),
+                    child: Icon(Icons.drag_handle_rounded, size: 20, color: Color(0xFF94A0B8)),
+                  ),
+                ),
               ClipRRect(
                 borderRadius: BorderRadius.circular(8),
                 child: Image.network(
@@ -311,10 +426,11 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
                   ],
                 ),
               ),
-              IconButton(
-                onPressed: () => ctrl.removeFromQueue(i),
-                icon: const Icon(Icons.close_rounded, size: 18, color: Color(0xFF94A0B8)),
-              ),
+              if (ctrl.canControlPlayback)
+                IconButton(
+                  onPressed: () => ctrl.removeFromQueue(i),
+                  icon: const Icon(Icons.close_rounded, size: 18, color: Color(0xFF94A0B8)),
+                ),
             ],
           ),
         );
@@ -404,10 +520,10 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
                       value: track == null ? 0.0 : currentSec,
                       min: 0.0,
                       max: maxSec,
-                      onChanged: track == null
+                      onChanged: (track == null || !ctrl.canControlPlayback)
                           ? null
                           : (val) => setState(() => _dragSeekSec = val),
-                      onChangeEnd: track == null
+                      onChangeEnd: (track == null || !ctrl.canControlPlayback)
                           ? null
                           : (val) {
                               setState(() => _dragSeekSec = null);
@@ -454,19 +570,43 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
                         ),
                       ),
                       IconButton(
+                        onPressed: ctrl.canControlPlayback ? ctrl.toggleAutoplay : null,
+                        tooltip: (state?.autoplay ?? false) ? 'Autoplay ON' : 'Autoplay OFF',
+                        icon: Icon(
+                          Icons.all_inclusive_rounded,
+                          size: 19,
+                          color: (state?.autoplay ?? false)
+                              ? const Color(0xFF6366F1)
+                              : const Color(0xFF94A0B8),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: ctrl.canControlPlayback ? ctrl.cycleLoopMode : null,
+                        tooltip: 'Loop: ${state?.loopMode ?? 'off'}',
+                        icon: Icon(
+                          (state?.loopMode == 'track')
+                              ? Icons.repeat_one_rounded
+                              : Icons.repeat_rounded,
+                          size: 19,
+                          color: (state?.loopMode ?? 'off') != 'off'
+                              ? const Color(0xFF6366F1)
+                              : const Color(0xFF94A0B8),
+                        ),
+                      ),
+                      IconButton(
                         onPressed: ctrl.syncNow,
                         tooltip: 'Resync with room',
-                        icon: const Icon(Icons.sync_rounded, size: 20),
+                        icon: const Icon(Icons.sync_rounded, size: 19),
                       ),
                       const SizedBox(width: 2),
                       Material(
-                        color: track == null
+                        color: (track == null || !ctrl.canControlPlayback)
                             ? const Color(0xFF1B2131)
                             : const Color(0xFF6366F1),
                         shape: const CircleBorder(),
                         child: InkWell(
                           customBorder: const CircleBorder(),
-                          onTap: track == null ? null : ctrl.togglePlayPause,
+                          onTap: (track == null || !ctrl.canControlPlayback) ? null : ctrl.togglePlayPause,
                           child: SizedBox(
                             width: 44,
                             height: 44,
@@ -488,7 +628,7 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
                         ),
                       ),
                       IconButton(
-                        onPressed: track == null ? null : ctrl.nextTrack,
+                        onPressed: (track == null || !ctrl.canControlPlayback) ? null : ctrl.nextTrack,
                         tooltip: 'Next track',
                         icon: const Icon(Icons.skip_next_rounded, size: 24),
                       ),
@@ -515,11 +655,13 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
 
 class _TrackCard extends StatelessWidget {
   final TrackItem track;
+  final bool canPlayNow;
   final VoidCallback onPlay;
   final VoidCallback onQueue;
 
   const _TrackCard({
     required this.track,
+    required this.canPlayNow,
     required this.onPlay,
     required this.onQueue,
   });
@@ -573,7 +715,7 @@ class _TrackCard extends StatelessWidget {
           ),
           const SizedBox(width: 6),
           ElevatedButton(
-            onPressed: onPlay,
+            onPressed: canPlayNow ? onPlay : null,
             style: ElevatedButton.styleFrom(
               padding: const EdgeInsets.symmetric(horizontal: 12),
               minimumSize: const Size(0, 36),

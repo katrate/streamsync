@@ -13,24 +13,34 @@ class LobbyScreen extends StatefulWidget {
 class _LobbyScreenState extends State<LobbyScreen> {
   late final TextEditingController _nameController;
   final TextEditingController _codeController = TextEditingController();
+  final TextEditingController _pinController = TextEditingController();
   bool _isBusy = false;
 
   @override
   void initState() {
     super.initState();
     _nameController = TextEditingController(text: widget.controller.displayName);
+    final inviteRoom = Uri.base.queryParameters['room'];
+    if (inviteRoom != null && inviteRoom.trim().isNotEmpty) {
+      _codeController.text = inviteRoom.trim().toUpperCase();
+    }
   }
 
   @override
   void dispose() {
     _nameController.dispose();
     _codeController.dispose();
+    _pinController.dispose();
     super.dispose();
   }
 
   Future<void> _onCreateRoom({bool useCloud = true}) async {
     setState(() => _isBusy = true);
-    await widget.controller.createRoom(_nameController.text, useCloud: useCloud);
+    await widget.controller.createRoom(
+      _nameController.text,
+      useCloud: useCloud,
+      pin: _pinController.text,
+    );
     if (mounted) setState(() => _isBusy = false);
   }
 
@@ -38,7 +48,11 @@ class _LobbyScreenState extends State<LobbyScreen> {
     final code = _codeController.text.trim();
     if (code.isEmpty) return;
     setState(() => _isBusy = true);
-    await widget.controller.joinRoom(code, _nameController.text);
+    await widget.controller.joinRoom(
+      code,
+      _nameController.text,
+      pin: _pinController.text,
+    );
     if (mounted) setState(() => _isBusy = false);
   }
 
@@ -111,6 +125,18 @@ class _LobbyScreenState extends State<LobbyScreen> {
                       decoration: const InputDecoration(
                         hintText: 'e.g. Alex',
                         counterText: '',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _pinController,
+                      maxLength: 12,
+                      obscureText: true,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        hintText: 'Room PIN (optional)',
+                        counterText: '',
+                        prefixIcon: Icon(Icons.lock_outline_rounded, size: 19),
                       ),
                     ),
                     const SizedBox(height: 18),

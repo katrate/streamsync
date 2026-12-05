@@ -384,8 +384,55 @@ function scheduleAutoAdvance(room) {
   }, delayMs);
 }
 
-function advanceRoomTrack(room, actorName = 'System') {
+function hashPin(pin) {
+  return crypto.createHash('sha256').update(String(pin)).digest('hex');
+}
+
+async function fetchAutoplayTrack(currentTrack) {
+  if (!currentTrack || !ytDlpCmd) return null;
+  const query = `${currentTrack.author || ''} ${currentTrack.title || ''}`.trim().slice(0, 80);
+  if (!query) return null;
+  try {
+    const raw = await runYtDlp([
+      `ytsearch5:${query}`,
+      '--dump-single-json',
+      '--flat-playlist',
+      '--no-warnings',
+      '--skip-download',
+    ]);
+    const data = JSON.parse(raw);
+    const entries = Array.isArray(data.entries) ? data.entries : [];
+    const candidate = entries.find((item) => item && item.id && item.id !== currentTrack.id);
+    if (!candidate) return null;
+    return sanitizeTrack({
+      id: candidate.id,
+      title: candidate.title,
+      author: candidate.channel || candidate.uploader,
+      duration: candidate.duration,
+      thumbnail: `https://i.ytimg.com/vi/${candidate.id}/hqdefault.jpg`,
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function advanceRoomTrack(room, actorName = 'System') {
   clearAutoAdvance(room);
+  const finished = room.currentTrack;
+
+  if (room.loopMode === 'track' && finished) {
+    room.position = 0;
+    room.isPlaying = true;
+    room.updatedAt = Date.now();
+    scheduleAutoAdvance(room);
+    broadcastRoom(room, 'Looping current track');
+    return;
+  }
+
+  if (room.loopMode === 'queue' && finished) {
+    room.queue.push(finished);
+  }
+
   if (room.queue.length > 0) {
     room.currentTrack = room.queue.shift();
     room.position = 0;
@@ -393,12 +440,28 @@ function advanceRoomTrack(room, actorName = 'System') {
     room.updatedAt = Date.now();
     scheduleAutoAdvance(room);
     broadcastRoom(room, `${actorName} started next track`);
-  } else {
-    room.isPlaying = false;
-    room.position = room.currentTrack?.duration || 0;
-    room.updatedAt = Date.now();
-    broadcastRoom(room, 'Queue finished');
+    resolveAudioStream(room.currentTrack.id).catch(() => {});
+    return;
   }
+
+  if (room.autoplay && finished) {
+    const next = await fetchAutoplayTrack(finished);
+    if (next && rooms.has(room.code)) {
+      room.currentTrack = next;
+      room.position = 0;
+      room.isPlaying = true;
+      room.updatedAt = Date.now();
+      scheduleAutoAdvance(room);
+      broadcastRoom(room, `Autoplay: "${next.title}"`);
+      resolveAudioStream(next.id).catch(() => {});
+      return;
+    }
+  }
+
+  room.isPlaying = false;
+  room.position = finished?.duration || 0;
+  room.updatedAt = Date.now();
+  broadcastRoom(room, 'Queue finished');
 }
 
 function serializeRoom(room) {
@@ -419,6 +482,10 @@ function serializeRoom(room) {
     updatedAt: room.updatedAt,
     serverTime: Date.now(),
     members,
+    hostOnlyControls: room.hostOnlyControls,
+    hasPin: Boolean(room.pinHash),
+    loopMode: room.loopMode,
+    autoplay: room.autoplay,
   };
 }
 
@@ -526,10 +593,15 @@ wss.on('connection', (ws, req) => {
         return;
       }
 
+      const rawPin = String(msg.pin || '').trim().slice(0, 12);
       const code = generateRoomCode();
       const room = {
         code,
         hostClientId: clientId,
+        pinHash: rawPin ? hashPin(rawPin) : null,
+        hostOnlyControls: false,
+        loopMode: 'off',
+        autoplay: false,
         createdAt: Date.now(),
         members: new Map(),
         currentTrack: null,
@@ -591,6 +663,17 @@ wss.on('connection', (ws, req) => {
         existing.lastSeen = Date.now();
         existing.disconnectTimer = null;
       } else {
+        if (room.pinHash) {
+          const rawPin = String(msg.pin || '').trim().slice(0, 12);
+          if (!rawPin) {
+            ws.send(JSON.stringify({ type: 'error', code: 'PIN_REQUIRED', message: 'This room requires a PIN.' }));
+            return;
+          }
+          if (hashPin(rawPin) !== room.pinHash) {
+            ws.send(JSON.stringify({ type: 'error', code: 'INVALID_PIN', message: 'Incorrect room PIN.' }));
+            return;
+          }
+        }
         if (room.members.size >= MAX_MEMBERS_PER_ROOM) {
           ws.send(JSON.stringify({ type: 'error', message: 'Room is full.' }));
           return;
@@ -636,8 +719,64 @@ wss.on('connection', (ws, req) => {
     }
     const member = room.members.get(ws.clientId);
     const actorName = member?.name || 'Someone';
+    const isHost = ws.clientId === room.hostClientId;
+    const hostLockedOut = room.hostOnlyControls && !isHost;
+
+    if (
+      hostLockedOut &&
+      [
+        'play_track',
+        'remove_from_queue',
+        'reorder_queue',
+        'play',
+        'pause',
+        'seek',
+        'next_track',
+        'set_loop_mode',
+        'set_autoplay',
+      ].includes(msg.type)
+    ) {
+      ws.send(JSON.stringify({ type: 'error', message: 'Host-only playback lock is enabled.' }));
+      return;
+    }
 
     switch (msg.type) {
+      case 'set_host_only': {
+        if (!isHost) break;
+        room.hostOnlyControls = Boolean(msg.enabled);
+        broadcastRoom(room, room.hostOnlyControls ? 'Host locked playback controls' : 'Everyone can control playback');
+        break;
+      }
+      case 'set_loop_mode': {
+        const mode = msg.mode;
+        if (mode === 'off' || mode === 'track' || mode === 'queue') {
+          room.loopMode = mode;
+          broadcastRoom(room, `Loop: ${mode}`);
+        }
+        break;
+      }
+      case 'set_autoplay': {
+        room.autoplay = Boolean(msg.enabled);
+        broadcastRoom(room, room.autoplay ? 'Autoplay enabled' : 'Autoplay disabled');
+        break;
+      }
+      case 'reorder_queue': {
+        const oldIdx = Number(msg.oldIndex);
+        let newIdx = Number(msg.newIndex);
+        if (
+          Number.isInteger(oldIdx) &&
+          Number.isInteger(newIdx) &&
+          oldIdx >= 0 &&
+          oldIdx < room.queue.length
+        ) {
+          if (newIdx > oldIdx) newIdx -= 1;
+          newIdx = Math.max(0, Math.min(newIdx, room.queue.length - 1));
+          const [moved] = room.queue.splice(oldIdx, 1);
+          room.queue.splice(newIdx, 0, moved);
+          broadcastRoom(room);
+        }
+        break;
+      }
       case 'sync_request': {
         ws.send(JSON.stringify({ type: 'room_state', state: serializeRoom(room) }));
         break;

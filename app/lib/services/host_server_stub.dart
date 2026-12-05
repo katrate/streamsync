@@ -9,6 +9,7 @@ class HostServer {
   Future<String> start({
     required String hostClientId,
     required YouTubeService youtubeService,
+    String? pin,
   }) {
     throw UnsupportedError(
       'Hosting a room directly from a browser is not supported. '

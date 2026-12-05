@@ -28,6 +28,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   bool _isHost = false;
   bool _isServerRoom = false;
   String? _pendingCreateOrJoin; // 'create' or 'join'
+  String? _pendingPin;
 
   WebSocketChannel? _channel;
   StreamSubscription? _wsSub;
@@ -60,7 +61,10 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   String get displayName => _displayName;
   String? get activeCode => _activeCode;
   bool get isInRoom => _activeCode != null;
-  bool get isHost => _isHost;
+  bool get isHost => _isHost || (_roomState?.hostClientId == (_selfPublicId ?? _clientId));
+  bool get canControlPlayback => !(_roomState?.hostOnlyControls ?? false) || isHost;
+  String get inviteUrl =>
+      _isServerRoom && _activeCode != null ? 'https://$cloudHost/?room=$_activeCode' : (_activeCode ?? '');
   bool get isConnected => _isConnected;
   bool get isLoadingAudio => _isLoadingAudio;
   RoomState? get roomState => _roomState;
@@ -126,9 +130,11 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  Future<bool> createRoom(String name, {bool useCloud = true}) async {
+  Future<bool> createRoom(String name, {bool useCloud = true, String? pin}) async {
     await setDisplayName(name);
     _errorMessage = null;
+    final cleanPin = (pin ?? '').trim();
+    _pendingPin = cleanPin.isEmpty ? null : cleanPin;
     notifyListeners();
 
     if (kIsWeb || useCloud) {
@@ -156,6 +162,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
       final code = await hostServer.start(
         hostClientId: _clientId,
         youtubeService: youtubeService,
+        pin: _pendingPin,
       );
       _isHost = true;
       _isServerRoom = false;
@@ -171,9 +178,11 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<bool> joinRoom(String codeOrIp, String name) async {
+  Future<bool> joinRoom(String codeOrIp, String name, {String? pin}) async {
     await setDisplayName(name);
     _errorMessage = null;
+    final cleanPin = (pin ?? '').trim();
+    _pendingPin = cleanPin.isEmpty ? null : cleanPin;
     final trimmed = codeOrIp.trim().toUpperCase();
 
     // 6-char codes connect to the Render cloud server (works from anywhere on Web, APK, EXE, IPA);
@@ -250,6 +259,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
           'type': 'create_room',
           'clientId': _clientId,
           'name': _displayName,
+          if (_pendingPin != null) 'pin': _pendingPin,
         });
       } else {
         _send({
@@ -257,6 +267,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
           'clientId': _clientId,
           'name': _displayName,
           if (_isServerRoom && _activeCode != null) 'code': _activeCode,
+          if (_pendingPin != null) 'pin': _pendingPin,
         });
       }
 
@@ -457,6 +468,24 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   void playTrack(TrackItem track) => _send({'type': 'play_track', 'track': track.toJson()});
   void addToQueue(TrackItem track) => _send({'type': 'add_to_queue', 'track': track.toJson()});
   void removeFromQueue(int index) => _send({'type': 'remove_from_queue', 'index': index});
+  void reorderQueue(int oldIndex, int newIndex) => _send({
+        'type': 'reorder_queue',
+        'oldIndex': oldIndex,
+        'newIndex': newIndex,
+      });
+
+  void setHostOnlyControls(bool enabled) => _send({'type': 'set_host_only', 'enabled': enabled});
+
+  void cycleLoopMode() {
+    final current = _roomState?.loopMode ?? 'off';
+    final next = current == 'off' ? 'queue' : (current == 'queue' ? 'track' : 'off');
+    _send({'type': 'set_loop_mode', 'mode': next});
+  }
+
+  void toggleAutoplay() {
+    final current = _roomState?.autoplay ?? false;
+    _send({'type': 'set_autoplay', 'enabled': !current});
+  }
   void togglePlayPause() {
     final state = _roomState;
     if (state == null || state.currentTrack == null) return;

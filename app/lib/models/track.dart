@@ -72,6 +72,10 @@ class RoomState {
   final int updatedAtMs;
   final int serverTimeMs;
   final List<RoomMember> members;
+  final bool hostOnlyControls;
+  final bool hasPin;
+  final String loopMode; // 'off' | 'track' | 'queue'
+  final bool autoplay;
 
   const RoomState({
     required this.code,
@@ -83,6 +87,10 @@ class RoomState {
     required this.updatedAtMs,
     required this.serverTimeMs,
     required this.members,
+    this.hostOnlyControls = false,
+    this.hasPin = false,
+    this.loopMode = 'off',
+    this.autoplay = false,
   });
 
   factory RoomState.fromJson(Map<String, dynamic> json) => RoomState(
@@ -101,5 +109,9 @@ class RoomState {
         members: (json['members'] as List<dynamic>? ?? [])
             .map((e) => RoomMember.fromJson(Map<String, dynamic>.from(e as Map)))
             .toList(),
+        hostOnlyControls: json['hostOnlyControls'] as bool? ?? false,
+        hasPin: json['hasPin'] as bool? ?? false,
+        loopMode: json['loopMode'] as String? ?? 'off',
+        autoplay: json['autoplay'] as bool? ?? false,
       );
 }

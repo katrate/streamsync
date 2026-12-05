@@ -32,6 +32,10 @@ class HostServer {
   String? _localIp;
   int _port = RoomCodeCodec.defaultPort;
   YouTubeService? _youtubeService;
+  String? _pin;
+  bool _hostOnlyControls = false;
+  String _loopMode = 'off';
+  bool _autoplay = false;
 
   TrackItem? _currentTrack;
   final List<TrackItem> _queue = [];
@@ -79,10 +83,16 @@ class HostServer {
   Future<String> start({
     required String hostClientId,
     required YouTubeService youtubeService,
+    String? pin,
   }) async {
     await stop();
     _hostClientId = hostClientId;
     _youtubeService = youtubeService;
+    final cleanPin = (pin ?? '').trim();
+    _pin = cleanPin.isEmpty ? null : cleanPin;
+    _hostOnlyControls = false;
+    _loopMode = 'off';
+    _autoplay = false;
     _localIp = await _detectLocalIp();
 
     try {
@@ -216,9 +226,24 @@ class HostServer {
     );
   }
 
-  void _advanceTrack(String actor) {
+  Future<void> _advanceTrack(String actor) async {
     _autoAdvanceTimer?.cancel();
     _autoAdvanceTimer = null;
+    final finished = _currentTrack;
+
+    if (_loopMode == 'track' && finished != null) {
+      _positionSec = 0.0;
+      _isPlaying = true;
+      _updatedAtMs = DateTime.now().millisecondsSinceEpoch;
+      _scheduleAutoAdvance();
+      _broadcastRoom('Looping current track');
+      return;
+    }
+
+    if (_loopMode == 'queue' && finished != null) {
+      _queue.add(finished);
+    }
+
     if (_queue.isNotEmpty) {
       _currentTrack = _queue.removeAt(0);
       _positionSec = 0.0;
@@ -226,12 +251,29 @@ class HostServer {
       _updatedAtMs = DateTime.now().millisecondsSinceEpoch;
       _scheduleAutoAdvance();
       _broadcastRoom('$actor started next track');
-    } else {
-      _isPlaying = false;
-      _positionSec = _currentTrack?.durationSec.toDouble() ?? 0.0;
-      _updatedAtMs = DateTime.now().millisecondsSinceEpoch;
-      _broadcastRoom('Queue finished');
+      return;
     }
+
+    if (_autoplay && finished != null && _youtubeService != null) {
+      try {
+        final results = await _youtubeService!.search('${finished.author} ${finished.title}');
+        final next = results.where((t) => t.id != finished.id).firstOrNull;
+        if (next != null) {
+          _currentTrack = next;
+          _positionSec = 0.0;
+          _isPlaying = true;
+          _updatedAtMs = DateTime.now().millisecondsSinceEpoch;
+          _scheduleAutoAdvance();
+          _broadcastRoom('Autoplay: "${next.title}"');
+          return;
+        }
+      } catch (_) {}
+    }
+
+    _isPlaying = false;
+    _positionSec = finished?.durationSec.toDouble() ?? 0.0;
+    _updatedAtMs = DateTime.now().millisecondsSinceEpoch;
+    _broadcastRoom('Queue finished');
   }
 
   Map<String, dynamic> _serializeState() {
@@ -244,6 +286,10 @@ class HostServer {
       'positionSec': _positionSec,
       'updatedAtMs': _updatedAtMs,
       'serverTimeMs': DateTime.now().millisecondsSinceEpoch,
+      'hostOnlyControls': _hostOnlyControls,
+      'hasPin': _pin != null,
+      'loopMode': _loopMode,
+      'autoplay': _autoplay,
       'members': _members.values
           .map((m) => {
                 'clientId': m.clientId,
@@ -310,6 +356,17 @@ class HostServer {
             existing.name = name;
             existing.connected = true;
           } else {
+            if (_pin != null && boundClientId != _hostClientId) {
+              final rawPin = (msg['pin'] as String? ?? '').trim();
+              if (rawPin != _pin) {
+                socket.add(jsonEncode({
+                  'type': 'error',
+                  'code': rawPin.isEmpty ? 'PIN_REQUIRED' : 'INVALID_PIN',
+                  'message': rawPin.isEmpty ? 'This room requires a PIN.' : 'Incorrect room PIN.',
+                }));
+                return;
+              }
+            }
             _members[clientId] = _HostMember(
               clientId: clientId,
               name: name,
@@ -337,8 +394,57 @@ class HostServer {
         }
 
         final actor = _members[boundClientId]?.name ?? 'Someone';
+        final isHost = boundClientId == _hostClientId;
+        if (_hostOnlyControls &&
+            !isHost &&
+            const {
+              'play_track',
+              'remove_from_queue',
+              'reorder_queue',
+              'play',
+              'pause',
+              'seek',
+              'next_track',
+              'set_loop_mode',
+              'set_autoplay',
+            }.contains(type)) {
+          socket.add(jsonEncode({
+            'type': 'error',
+            'message': 'Host-only playback lock is enabled.',
+          }));
+          return;
+        }
 
         switch (type) {
+          case 'set_host_only':
+            if (!isHost) break;
+            _hostOnlyControls = msg['enabled'] as bool? ?? false;
+            _broadcastRoom(
+              _hostOnlyControls ? 'Host locked playback controls' : 'Everyone can control playback',
+            );
+            break;
+          case 'set_loop_mode':
+            final mode = msg['mode'] as String? ?? 'off';
+            if (mode == 'off' || mode == 'track' || mode == 'queue') {
+              _loopMode = mode;
+              _broadcastRoom('Loop: $mode');
+            }
+            break;
+          case 'set_autoplay':
+            _autoplay = msg['enabled'] as bool? ?? false;
+            _broadcastRoom(_autoplay ? 'Autoplay enabled' : 'Autoplay disabled');
+            break;
+          case 'reorder_queue':
+            final oldIdx = (msg['oldIndex'] as num?)?.toInt() ?? -1;
+            var newIdx = (msg['newIndex'] as num?)?.toInt() ?? -1;
+            if (oldIdx >= 0 && oldIdx < _queue.length) {
+              if (newIdx > oldIdx) newIdx -= 1;
+              newIdx = newIdx.clamp(0, _queue.length - 1);
+              final moved = _queue.removeAt(oldIdx);
+              _queue.insert(newIdx, moved);
+              _broadcastRoom();
+            }
+            break;
           case 'sync_request':
             socket.add(jsonEncode({
               'type': 'room_state',
