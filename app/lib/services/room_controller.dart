@@ -439,15 +439,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
       try {
         final String url;
         if (kIsWeb && _activeEndpoint != null) {
-          // Browsers cannot call YouTube directly (CORS), so web always streams
-          // through the room host: the Render server or a local P2P host.
-          final scheme = _activeEndpoint!.port == 443 ? 'https' : 'http';
-          url =
-              '$scheme://${_activeEndpoint!.ip}/api/stream/${Uri.encodeComponent(track.id)}';
-        } else if (_activeEndpoint != null && !_isServerRoom) {
-          // Local P2P host: still ask the host device for the stream URL.
-          url =
-              'http://${_activeEndpoint!.ip}:${_activeEndpoint!.port}/api/stream/${Uri.encodeComponent(track.id)}';
+          url = 'http://${_activeEndpoint!.ip}:${_activeEndpoint!.port}/api/stream/${Uri.encodeComponent(track.id)}';
         } else {
           url = await youtubeService.resolveAudioUrl(track.id);
         }
@@ -493,21 +485,6 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
 
     try {
       if (kIsWeb && _activeEndpoint != null) {
-        // Browsers cannot call YouTube directly (CORS); search via the room host.
-        final scheme = _activeEndpoint!.port == 443 ? 'https' : 'http';
-        final uri = Uri.parse(
-          '$scheme://${_activeEndpoint!.ip}/api/search?q=${Uri.encodeQueryComponent(q)}',
-        );
-        final res = await http.get(uri);
-        if (res.statusCode != 200) {
-          throw Exception('Host search returned ${res.statusCode}');
-        }
-        final decoded = jsonDecode(res.body) as Map<String, dynamic>;
-        _searchResults = (decoded['results'] as List<dynamic>? ?? [])
-            .map((e) => TrackItem.fromJson(Map<String, dynamic>.from(e as Map)))
-            .toList();
-      } else if (_activeEndpoint != null && !_isServerRoom) {
-        // Local P2P host: ask the host device for search results.
         final uri = Uri.parse(
           'http://${_activeEndpoint!.ip}:${_activeEndpoint!.port}/api/search?q=${Uri.encodeQueryComponent(q)}',
         );

@@ -242,17 +242,6 @@ async function resolveAudioStream(videoId) {
       20000
     );
   } catch {
-    // The second yt-dlp pass uses a slower client set. It only helps when we
-    // have a logged-in session; without cookies it hits the same IP block and
-    // just makes the player spinner run longer, so skip straight to Piped.
-    if (!COOKIES_PATH) {
-      const piped = await resolveViaPiped(videoId);
-      if (piped) {
-        streamCache.set(videoId, piped);
-        return piped;
-      }
-      throw new Error('YouTube is blocking this server IP. Set YOUTUBE_COOKIES on the server.');
-    }
     try {
       stdout = await runYtDlp(
         [
@@ -286,17 +275,12 @@ async function resolveAudioStream(videoId) {
     .map((line) => line.trim())
     .find((line) => line.startsWith('http'));
 
-  // Try Piped early if yt-dlp didn't return a usable URL.
-  // This avoids hammering YouTube's blocked datacenter IP first.
   if (!resolvedUrl) {
     const piped = await resolveViaPiped(videoId);
     if (piped) {
       streamCache.set(videoId, piped);
       return piped;
     }
-  }
-
-  if (!resolvedUrl) {
     throw new Error('Could not resolve playable audio stream.');
   }
 
@@ -313,12 +297,7 @@ async function resolveAudioStream(videoId) {
 // --- HTTP API ---
 
 app.get('/api/health', (_req, res) => {
-  res.json({
-    ok: true,
-    ytDlpReady: Boolean(ytDlpCmd),
-    cookiesLoaded: Boolean(COOKIES_PATH && fs.existsSync(COOKIES_PATH)),
-    serverTime: Date.now(),
-  });
+  res.json({ ok: true, ytDlpReady: Boolean(ytDlpCmd), serverTime: Date.now() });
 });
 
 app.get('/api/search', async (req, res) => {
@@ -401,13 +380,7 @@ app.get('/api/stream/:videoId', async (req, res) => {
     }
 
     if (!upstream.ok && upstream.status !== 206) {
-      const failedStatus = upstream.status;
-      const safeDetail =
-        failedStatus === 403 ? 'youtube_blocked' :
-        failedStatus === 410 ? 'stream_gone' :
-        failedStatus === 429 ? 'rate_limited' : 'stream_error';
-      console.error(`Stream fetch failed for ${videoId}: ${failedStatus}`);
-      return res.status(502).json({ error: 'Could not stream audio.', code: safeDetail });
+      return res.status(upstream.status).end();
     }
 
     res.status(upstream.status);

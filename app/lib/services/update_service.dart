@@ -58,9 +58,7 @@ class UpdateService extends ChangeNotifier {
       case TargetPlatform.android:
         return 'StreamSync-Android.apk';
       case TargetPlatform.windows:
-        return 'StreamSync-Windows-setup.zip';
-      case TargetPlatform.linux:
-        return 'StreamSync-Linux-setup.tar.gz';
+        return 'StreamSync-Windows.zip';
       case TargetPlatform.macOS:
         return 'StreamSync-macOS.zip';
       case TargetPlatform.iOS:

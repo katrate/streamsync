@@ -2,8 +2,6 @@ name: Build & Release Apps (EXE, APK, IPA, macOS)
 
 on:
   push:
-    branches:
-      - main
     tags:
       - 'v*'
   workflow_dispatch:
@@ -12,25 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  web:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-      - name: Build Flutter web
-        working-directory: app
-        run: |
-          flutter pub get
-          flutter build web --release
-      - uses: actions/upload-artifact@v4
-        with:
-          name: StreamSync-WebBuild
-          path: app/build/web
-
   windows-exe:
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -42,23 +22,15 @@ jobs:
         run: |
           flutter pub get
           flutter build windows --release
-      - name: Package Windows setup
+      - name: Package Windows ZIP
         shell: pwsh
-        working-directory: app
-        run: |
-          $src = 'build/windows/x64/runner/Release'
-          $dest = 'StreamSync-Windows-setup'
-          Remove-Item -Recurse -Force $dest -ErrorAction SilentlyContinue
-          Copy-Item $src $dest -Recurse
-          Copy-Item "${{ github.workspace }}/app/windows/install.bat" "$dest/install.bat"
-          Compress-Archive -Path $dest -DestinationPath "${{ github.workspace }}/StreamSync-Windows-setup.zip"
+        run: Compress-Archive -Path app/build/windows/x64/runner/Release/* -DestinationPath StreamSync-Windows.zip
       - uses: actions/upload-artifact@v4
         with:
           name: StreamSync-Windows
-          path: StreamSync-Windows-setup.zip
+          path: StreamSync-Windows.zip
 
   android-apk:
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -86,7 +58,6 @@ jobs:
           path: StreamSync-Android.apk
 
   ios-ipa:
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -108,7 +79,6 @@ jobs:
           path: StreamSync-iOS.ipa
 
   macos-app:
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -127,48 +97,6 @@ jobs:
           name: StreamSync-macOS
           path: StreamSync-macOS.zip
 
-  deploy-web-to-render:
-    needs: [web]
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: StreamSync-WebBuild
-          path: app/build/web
-      - name: Commit updated web build
-        run: |
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add app/build/web
-          if git diff --cached --quiet; then
-            echo 'Web build unchanged; nothing to push.'
-            exit 0
-          fi
-          git commit -m 'chore(web): refresh Flutter web build from CI [skip ci]'
-
-          # main may move while this job runs; rebase and retry.
-          for attempt in 1 2 3; do
-            git fetch origin main
-            if git rebase -X theirs origin/main; then
-              if git push origin HEAD:main; then
-                echo 'Pushed refreshed web build.'
-                exit 0
-              fi
-            else
-              git rebase --abort || true
-            fi
-            echo "Push attempt $attempt failed; retrying..."
-            sleep 5
-          done
-
-          echo 'Could not push refreshed web build after 3 attempts.'
-          exit 1
-
   release:
     needs: [windows-exe, android-apk, ios-ipa, macos-app]
     if: startsWith(github.ref, 'refs/tags/v')
@@ -183,7 +111,7 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            release-assets/StreamSync-Windows-setup.zip
+            release-assets/StreamSync-Windows.zip
             release-assets/StreamSync-Android.apk
             release-assets/StreamSync-iOS.ipa
             release-assets/StreamSync-macOS.zip
