@@ -184,40 +184,54 @@ async function resolveAudioStream(videoId) {
   }
 
   const targetUrl = `https://www.youtube.com/watch?v=${videoId}`;
-  const raw = await runYtDlp([
-    '-f',
-    'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best',
-    '-j',
-    '--no-warnings',
-    '--no-playlist',
-    '--skip-download',
-    '--force-ipv4',
-    '--js-runtimes',
-    'node',
-    '--extractor-args',
-    'youtube:player_client=android_vr,tv,web',
-    targetUrl,
-  ], 35000);
+  let stdout = '';
+  try {
+    stdout = await runYtDlp(
+      [
+        '-f',
+        'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best',
+        '-g',
+        '--no-warnings',
+        '--no-playlist',
+        '--force-ipv4',
+        '--extractor-args',
+        'youtube:player_client=android_vr',
+        targetUrl,
+      ],
+      25000
+    );
+  } catch (firstErr) {
+    stdout = await runYtDlp(
+      [
+        '-f',
+        'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best',
+        '-g',
+        '--no-warnings',
+        '--no-playlist',
+        '--force-ipv4',
+        '--js-runtimes',
+        'node',
+        '--extractor-args',
+        'youtube:player_client=tv,ios,web',
+        targetUrl,
+      ],
+      35000
+    );
+  }
 
-  const info = JSON.parse(raw);
-  if (!info.url) {
+  const resolvedUrl = stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.startsWith('http'));
+
+  if (!resolvedUrl) {
     throw new Error('Could not resolve playable audio stream.');
   }
 
-  const ext = (info.ext || 'm4a').toLowerCase();
-  const mimeMap = {
-    m4a: 'audio/mp4',
-    mp4: 'audio/mp4',
-    webm: 'audio/webm',
-    opus: 'audio/opus',
-    ogg: 'audio/ogg',
-    mp3: 'audio/mpeg',
-  };
-
   const entry = {
-    url: info.url,
-    mimeType: mimeMap[ext] || 'audio/mp4',
-    headers: info.http_headers || {},
+    url: resolvedUrl,
+    mimeType: resolvedUrl.includes('mime=audio%2Fwebm') ? 'audio/webm' : 'audio/mp4',
+    headers: {},
     expiresAt: Date.now() + STREAM_CACHE_TTL_MS,
   };
   streamCache.set(videoId, entry);
