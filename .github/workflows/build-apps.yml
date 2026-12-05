@@ -22,13 +22,22 @@ jobs:
         run: |
           flutter pub get
           flutter build windows --release
-      - name: Package Windows ZIP
+      - name: Package Windows setup
         shell: pwsh
-        run: Compress-Archive -Path app/build/windows/x64/runner/Release/* -DestinationPath StreamSync-Windows.zip
+        working-directory: app
+        run: |
+          $src = 'build/windows/x64/runner/Release'
+          $dest = 'StreamSync-Windows-setup'
+          Remove-Item -Recurse -Force $dest -ErrorAction SilentlyContinue
+          Copy-Item $src $dest -Recurse
+          Copy-Item '$workflow_root/windows/install.bat' "$dest/install.bat"
+          Compress-Archive -Path $dest -DestinationPath StreamSync-Windows-setup.zip
+        env:
+          workflow_root: ${{ github.workspace }}
       - uses: actions/upload-artifact@v4
         with:
           name: StreamSync-Windows
-          path: StreamSync-Windows.zip
+          path: StreamSync-Windows-setup.zip
 
   android-apk:
     runs-on: windows-latest
@@ -111,7 +120,7 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            release-assets/StreamSync-Windows.zip
+            release-assets/StreamSync-Windows-setup.zip
             release-assets/StreamSync-Android.apk
             release-assets/StreamSync-iOS.ipa
             release-assets/StreamSync-macOS.zip

@@ -438,7 +438,12 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
 
       try {
         final String url;
-        if (kIsWeb && _activeEndpoint != null) {
+        if (kIsWeb) {
+          // Web clients resolve YouTube audio on the device's own connection,
+          // not through Render's IP. Render is only used for WebSocket room sync.
+          url = await youtubeService.resolveAudioUrl(track.id);
+        } else if (_activeEndpoint != null && !_isServerRoom) {
+          // Local P2P host: still ask the host device for the stream URL.
           url = 'http://${_activeEndpoint!.ip}:${_activeEndpoint!.port}/api/stream/${Uri.encodeComponent(track.id)}';
         } else {
           url = await youtubeService.resolveAudioUrl(track.id);
@@ -484,7 +489,12 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
 
     try {
-      if (kIsWeb && _activeEndpoint != null) {
+      if (kIsWeb) {
+        // Web clients search YouTube on the device's own connection too,
+        // so search isn't tied to Render's datacenter IP either.
+        _searchResults = await youtubeService.search(q);
+      } else if (_activeEndpoint != null && !_isServerRoom) {
+        // Local P2P host: ask the host device for search results.
         final uri = Uri.parse(
           'http://${_activeEndpoint!.ip}:${_activeEndpoint!.port}/api/search?q=${Uri.encodeQueryComponent(q)}',
         );
