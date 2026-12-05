@@ -1,0 +1,27 @@
+name: diag-ytdlp
+
+on:
+  workflow_dispatch:
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install yt-dlp
+        run: pip install -q "yt-dlp[default]"
+      - name: Resolve with android_vr
+        run: |
+          yt-dlp --version
+          echo "=== android_vr ==="
+          yt-dlp -f "bestaudio[ext=m4a]/bestaudio/best" -g --no-warnings --no-playlist \
+            --force-ipv4 --extractor-args "youtube:player_client=android_vr" \
+            "https://www.youtube.com/watch?v=W0DM5lcj6mw" 2>&1 | head -20
+          echo "=== exit=$? ==="
+      - name: Search check
+        run: |
+          echo "=== ytsearch ==="
+          yt-dlp "ytsearch3:believer" --dump-single-json --flat-playlist --no-warnings --skip-download 2>&1 | head -c 200
+          echo
