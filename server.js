@@ -177,6 +177,45 @@ function formatDuration(seconds) {
 // Stream URL cache: videoId -> { url, mimeType, headers, expiresAt }
 const streamCache = new Map();
 
+const COOKIES_PATH = process.env.YOUTUBE_COOKIES ? '/tmp/yt_cookies.txt' : null;
+if (COOKIES_PATH) {
+  try {
+    fs.writeFileSync(COOKIES_PATH, process.env.YOUTUBE_COOKIES, 'utf8');
+  } catch (e) {
+    console.warn('Could not write YOUTUBE_COOKIES:', e.message);
+  }
+}
+
+const PIPED_INSTANCES = [
+  'https://pipedapi.kavin.rocks',
+  'https://pipedapi.adminforge.de',
+  'https://api.piped.private.coffee',
+  'https://pipedapi.leptons.xyz',
+];
+
+async function resolveViaPiped(videoId) {
+  for (const base of PIPED_INSTANCES) {
+    try {
+      const res = await fetch(`${base}/streams/${videoId}`, {
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!res.ok) continue;
+      const data = await res.json();
+      const audioStreams = Array.isArray(data.audioStreams) ? data.audioStreams : [];
+      if (audioStreams.length === 0) continue;
+      const m4a = audioStreams.find((s) => String(s.mimeType || '').includes('mp4')) || audioStreams[0];
+      if (!m4a?.url) continue;
+      return {
+        url: m4a.url,
+        mimeType: m4a.mimeType || 'audio/mp4',
+        headers: {},
+        expiresAt: Date.now() + STREAM_CACHE_TTL_MS,
+      };
+    } catch {}
+  }
+  return null;
+}
+
 async function resolveAudioStream(videoId) {
   const cached = streamCache.get(videoId);
   if (cached && cached.expiresAt > Date.now()) {
@@ -184,6 +223,7 @@ async function resolveAudioStream(videoId) {
   }
 
   const targetUrl = `https://www.youtube.com/watch?v=${videoId}`;
+  const cookieArgs = COOKIES_PATH ? ['--cookies', COOKIES_PATH] : [];
   let stdout = '';
   try {
     stdout = await runYtDlp(
@@ -196,27 +236,38 @@ async function resolveAudioStream(videoId) {
         '--force-ipv4',
         '--extractor-args',
         'youtube:player_client=android_vr',
+        ...cookieArgs,
         targetUrl,
       ],
-      25000
+      20000
     );
-  } catch (firstErr) {
-    stdout = await runYtDlp(
-      [
-        '-f',
-        'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best',
-        '-g',
-        '--no-warnings',
-        '--no-playlist',
-        '--force-ipv4',
-        '--js-runtimes',
-        'node',
-        '--extractor-args',
-        'youtube:player_client=tv,ios,web',
-        targetUrl,
-      ],
-      35000
-    );
+  } catch {
+    try {
+      stdout = await runYtDlp(
+        [
+          '-f',
+          'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best',
+          '-g',
+          '--no-warnings',
+          '--no-playlist',
+          '--force-ipv4',
+          '--js-runtimes',
+          'node',
+          '--extractor-args',
+          'youtube:player_client=tv,ios,web',
+          ...cookieArgs,
+          targetUrl,
+        ],
+        25000
+      );
+    } catch (ytErr) {
+      const piped = await resolveViaPiped(videoId);
+      if (piped) {
+        streamCache.set(videoId, piped);
+        return piped;
+      }
+      throw ytErr;
+    }
   }
 
   const resolvedUrl = stdout
@@ -225,6 +276,11 @@ async function resolveAudioStream(videoId) {
     .find((line) => line.startsWith('http'));
 
   if (!resolvedUrl) {
+    const piped = await resolveViaPiped(videoId);
+    if (piped) {
+      streamCache.set(videoId, piped);
+      return piped;
+    }
     throw new Error('Could not resolve playable audio stream.');
   }
 
