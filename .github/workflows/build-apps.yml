@@ -2,6 +2,8 @@ name: Build & Release Apps (EXE, APK, IPA, macOS)
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
   workflow_dispatch:
@@ -10,6 +12,23 @@ permissions:
   contents: write
 
 jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Build Flutter web
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build web --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StreamSync-WebBuild
+          path: app/build/web
+
   windows-exe:
     runs-on: windows-latest
     steps:
@@ -30,10 +49,8 @@ jobs:
           $dest = 'StreamSync-Windows-setup'
           Remove-Item -Recurse -Force $dest -ErrorAction SilentlyContinue
           Copy-Item $src $dest -Recurse
-          Copy-Item '$workflow_root/windows/install.bat' "$dest/install.bat"
-          Compress-Archive -Path $dest -DestinationPath StreamSync-Windows-setup.zip
-        env:
-          workflow_root: ${{ github.workspace }}
+          Copy-Item "${{ github.workspace }}/app/windows/install.bat" "$dest/install.bat"
+          Compress-Archive -Path $dest -DestinationPath "${{ github.workspace }}/StreamSync-Windows-setup.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: StreamSync-Windows
@@ -105,6 +122,31 @@ jobs:
         with:
           name: StreamSync-macOS
           path: StreamSync-macOS.zip
+
+  deploy-web-to-render:
+    needs: [web]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: StreamSync-WebBuild
+          path: app/build/web
+      - name: Commit updated web build
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add app/build/web
+          if git diff --cached --quiet; then
+            echo 'Web build unchanged; nothing to push.'
+            exit 0
+          fi
+          git commit -m 'chore(web): refresh Flutter web build from CI'
+          git push
 
   release:
     needs: [windows-exe, android-apk, ios-ipa, macos-app]
