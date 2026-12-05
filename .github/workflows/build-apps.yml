@@ -146,7 +146,24 @@ jobs:
             exit 0
           fi
           git commit -m 'chore(web): refresh Flutter web build from CI [skip ci]'
-          git push
+
+          # main may move while this job runs; rebase and retry.
+          for attempt in 1 2 3; do
+            git fetch origin main
+            if git rebase -X theirs origin/main; then
+              if git push origin HEAD:main; then
+                echo 'Pushed refreshed web build.'
+                exit 0
+              fi
+            else
+              git rebase --abort || true
+            fi
+            echo "Push attempt $attempt failed; retrying..."
+            sleep 5
+          done
+
+          echo 'Could not push refreshed web build after 3 attempts.'
+          exit 1
 
   release:
     needs: [windows-exe, android-apk, ios-ipa, macos-app]
