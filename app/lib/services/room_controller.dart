@@ -11,6 +11,7 @@ import '../models/track.dart';
 import 'audio_sync_handler.dart';
 import 'host_server.dart';
 import 'room_code_codec.dart';
+import 'update_service.dart';
 import 'youtube_service.dart';
 
 class RoomController extends ChangeNotifier with WidgetsBindingObserver {
@@ -19,6 +20,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   final AudioSyncHandler audioHandler;
   final YouTubeService youtubeService = YouTubeService();
   final HostServer hostServer = HostServer();
+  final UpdateService updateService = UpdateService();
 
   late String _clientId;
   String? _selfPublicId;
@@ -39,6 +41,8 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
 
   bool _isConnected = false;
   bool _isLoadingAudio = false;
+  bool _pinPromptNeeded = false;
+  String? _pinError;
   int _clockOffsetMs = 0; // serverTime - clientTime
   int _bestRttMs = 999999;
   String? _loadedTrackId;
@@ -60,7 +64,9 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   String? get selfPublicId => _selfPublicId;
   String get displayName => _displayName;
   String? get activeCode => _activeCode;
-  bool get isInRoom => _activeCode != null;
+  bool get isInRoom => _activeCode != null && !_pinPromptNeeded;
+  bool get pinPromptNeeded => _pinPromptNeeded;
+  String? get pinError => _pinError;
   bool get isHost => _isHost || (_roomState?.hostClientId == (_selfPublicId ?? _clientId));
   bool get canControlPlayback => !(_roomState?.hostOnlyControls ?? false) || isHost;
   String get inviteUrl =>
@@ -86,6 +92,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     _clientId = id;
     _displayName = prefs.getString('streamsync_name') ?? 'Listener';
     notifyListeners();
+    updateService.checkForUpdatesInBackground();
   }
 
   void _bindAudioCallbacks() {
@@ -133,6 +140,8 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   Future<bool> createRoom(String name, {bool useCloud = true, String? pin}) async {
     await setDisplayName(name);
     _errorMessage = null;
+    _pinPromptNeeded = false;
+    _pinError = null;
     final cleanPin = (pin ?? '').trim();
     _pendingPin = cleanPin.isEmpty ? null : cleanPin;
     notifyListeners();
@@ -181,6 +190,8 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   Future<bool> joinRoom(String codeOrIp, String name, {String? pin}) async {
     await setDisplayName(name);
     _errorMessage = null;
+    _pinPromptNeeded = false;
+    _pinError = null;
     final cleanPin = (pin ?? '').trim();
     _pendingPin = cleanPin.isEmpty ? null : cleanPin;
     final trimmed = codeOrIp.trim().toUpperCase();
@@ -328,6 +339,14 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
 
     final type = msg['type'] as String? ?? '';
     if (type == 'error') {
+      final errCode = msg['code'] as String? ?? '';
+      if (errCode == 'PIN_REQUIRED' || errCode == 'INVALID_PIN') {
+        _pinPromptNeeded = true;
+        _pinError = errCode == 'INVALID_PIN' ? 'Incorrect PIN. Please try again.' : null;
+        _errorMessage = null;
+        notifyListeners();
+        return;
+      }
       _errorMessage = msg['message'] as String? ?? 'Connection error';
       _activeCode = null;
       _activeEndpoint = null;
@@ -347,6 +366,8 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     if (type == 'joined' || type == 'room_state') {
+      _pinPromptNeeded = false;
+      _pinError = null;
       if (msg['selfId'] is String) {
         _selfPublicId = msg['selfId'] as String;
       }
@@ -504,6 +525,36 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     _send({'type': 'ping', 'clientTime': DateTime.now().millisecondsSinceEpoch});
     _send({'type': 'sync_request'});
     _notice = 'Synced with room';
+    notifyListeners();
+  }
+
+  void submitPin(String pin) {
+    final clean = pin.trim();
+    if (clean.isEmpty) return;
+    _pendingPin = clean;
+    _pinError = null;
+    if (_isConnected && _channel != null) {
+      _send({
+        'type': 'join_room',
+        'clientId': _clientId,
+        'name': _displayName,
+        if (_isServerRoom && _activeCode != null) 'code': _activeCode,
+        'pin': clean,
+      });
+    } else {
+      _connectWebSocket();
+    }
+  }
+
+  void cancelPinPrompt() {
+    _pinPromptNeeded = false;
+    _pinError = null;
+    _pendingPin = null;
+    _activeCode = null;
+    _activeEndpoint = null;
+    _channel?.sink.close();
+    _channel = null;
+    _isConnected = false;
     notifyListeners();
   }
 
