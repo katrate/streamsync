@@ -12,16 +12,15 @@ jobs:
           python-version: '3.12'
       - name: Install yt-dlp
         run: pip install -q "yt-dlp[default]"
-      - name: Resolve with android_vr
+      - name: Try every client
         run: |
-          yt-dlp --version
-          echo "=== android_vr ==="
-          yt-dlp -f "bestaudio[ext=m4a]/bestaudio/best" -g --no-warnings --no-playlist \
-            --force-ipv4 --extractor-args "youtube:player_client=android_vr" \
-            "https://www.youtube.com/watch?v=W0DM5lcj6mw" 2>&1 | head -20
-          echo "=== exit=$? ==="
-      - name: Search check
-        run: |
-          echo "=== ytsearch ==="
-          yt-dlp "ytsearch3:believer" --dump-single-json --flat-playlist --no-warnings --skip-download 2>&1 | head -c 200
-          echo
+          for c in android android_vr tv_embedded web_embedded mweb ios tv_simply web_music android_music web_creator; do
+            out=$(yt-dlp -f "bestaudio/best" -g --no-warnings --no-playlist \
+              --force-ipv4 --extractor-args "youtube:player_client=$c" \
+              "https://www.youtube.com/watch?v=W0DM5lcj6mw" 2>&1 | head -2)
+            if echo "$out" | grep -qi "^http"; then
+              echo "$c -> OK"
+            else
+              echo "$c -> FAIL: $(echo "$out" | head -1 | cut -c1-110)"
+            fi
+          done
