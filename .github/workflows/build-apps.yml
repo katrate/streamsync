@@ -46,9 +46,12 @@ jobs:
         working-directory: app
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           flutter build apk --release
-          Copy-Item build/app/outputs/flutter-apk/app-release.apk ../StreamSync-Android.apk
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item build/app/outputs/flutter-apk/app-release.apk "${{ github.workspace }}/StreamSync-Android.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: StreamSync-Android
@@ -69,7 +72,7 @@ jobs:
           mkdir -p build/ios/ipa/Payload
           cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
           cd build/ios/ipa
-          zip -r ../../../StreamSync-iOS.ipa Payload
+          zip -r "${{ github.workspace }}/StreamSync-iOS.ipa" Payload
       - uses: actions/upload-artifact@v4
         with:
           name: StreamSync-iOS
@@ -88,7 +91,7 @@ jobs:
           flutter pub get
           flutter build macos --release
           cd build/macos/Build/Products/Release
-          zip -r ../../../../../StreamSync-macOS.zip .
+          zip -r "${{ github.workspace }}/StreamSync-macOS.zip" .
       - uses: actions/upload-artifact@v4
         with:
           name: StreamSync-macOS
