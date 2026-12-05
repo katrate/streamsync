@@ -191,8 +191,13 @@ async function resolveAudioStream(videoId) {
     '--no-warnings',
     '--no-playlist',
     '--skip-download',
+    '--force-ipv4',
+    '--js-runtimes',
+    'node',
+    '--extractor-args',
+    'youtube:player_client=android_vr,tv,web',
     targetUrl,
-  ]);
+  ], 35000);
 
   const info = JSON.parse(raw);
   if (!info.url) {
