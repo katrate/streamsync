@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: streamsync
+    runtime: docker
+    plan: free
+    autoDeploy: true
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production

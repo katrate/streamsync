@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0d13" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>StreamSync — Listen Together</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Toast notification -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- LOBBY VIEW -->
+  <main id="lobbyView" class="lobby-view">
+    <div class="lobby-card">
+      <div class="brand-header">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 18V5l12-2v13"></path>
+            <circle cx="6" cy="18" r="3"></circle>
+            <circle cx="18" cy="16" r="3"></circle>
+          </svg>
+        </div>
+        <div>
+          <h1>StreamSync</h1>
+          <p class="subtitle">Listen to music together, in real time</p>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label for="displayNameInput">Your Name</label>
+        <input id="displayNameInput" type="text" maxlength="24" placeholder="e.g. Alex" autocomplete="name" />
+      </div>
+
+      <div id="rejoinBanner" class="rejoin-banner hidden">
+        <div>
+          <span class="rejoin-label">Previous room</span>
+          <strong id="rejoinCodeText"></strong>
+        </div>
+        <button id="rejoinBtn" class="btn btn-secondary btn-sm" type="button">Rejoin</button>
+      </div>
+
+      <div class="lobby-actions">
+        <button id="createRoomBtn" class="btn btn-primary btn-full" type="button">
+          Create a New Room
+        </button>
+
+        <div class="divider"><span>or join with a code</span></div>
+
+        <form id="joinForm" class="join-form">
+          <input
+            id="roomCodeInput"
+            type="text"
+            maxlength="6"
+            placeholder="ROOM CODE"
+            autocapitalize="characters"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="Room code"
+          />
+          <button type="submit" class="btn btn-secondary">Join</button>
+        </form>
+      </div>
+
+      <p id="lobbyError" class="error-text hidden"></p>
+    </div>
+  </main>
+
+  <!-- ROOM VIEW -->
+  <div id="roomView" class="room-view hidden">
+    <header class="top-bar">
+      <div class="top-left">
+        <div class="brand-dot" id="connDot" title="Connection status"></div>
+        <button id="copyCodeBtn" class="room-pill" type="button" title="Copy invite link">
+          <span class="room-pill-label">ROOM</span>
+          <strong id="roomCodeBadge">------</strong>
+          <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+          </svg>
+        </button>
+      </div>
+
+      <div class="top-right">
+        <span id="memberCountPill" class="member-pill">1 listening</span>
+        <button id="leaveRoomBtn" class="btn btn-ghost btn-sm" type="button">Leave</button>
+      </div>
+    </header>
+
+    <!-- Mobile Tab Bar -->
+    <nav class="mobile-tabs" aria-label="Room sections">
+      <button class="tab-btn active" data-tab="search" type="button">Search</button>
+      <button class="tab-btn" data-tab="queue" type="button">
+        Queue <span id="queueBadge" class="badge hidden">0</span>
+      </button>
+      <button class="tab-btn" data-tab="people" type="button">
+        People <span id="peopleBadge" class="badge">1</span>
+      </button>
+    </nav>
+
+    <!-- Main Workspace -->
+    <div class="room-content">
+      <!-- Search Panel -->
+      <section id="searchPanel" class="panel active-panel">
+        <form id="searchForm" class="search-form">
+          <div class="search-input-wrap">
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input
+              id="searchInput"
+              type="search"
+              placeholder="Search songs, artists, or paste title..."
+              autocomplete="off"
+              enterkeyhint="search"
+            />
+          </div>
+          <button id="searchBtn" type="submit" class="btn btn-primary">Search</button>
+        </form>
+
+        <div id="searchStatus" class="status-msg">
+          Search for any song to play together.
+        </div>
+
+        <ul id="searchResults" class="track-list"></ul>
+      </section>
+
+      <!-- Side Panel (Queue + People on desktop, tabbed on mobile) -->
+      <aside class="side-panels">
+        <section id="queuePanel" class="panel">
+          <div class="panel-header">
+            <h2>Up Next</h2>
+            <span id="queueCountText" class="muted">0 tracks</span>
+          </div>
+          <div id="queueEmpty" class="empty-state">Queue is empty. Add songs from Search!</div>
+          <ul id="queueList" class="track-list compact"></ul>
+        </section>
+
+        <section id="peoplePanel" class="panel">
+          <div class="panel-header">
+            <h2>Listeners</h2>
+            <span class="muted">Auto-reconnect enabled</span>
+          </div>
+          <ul id="membersList" class="members-list"></ul>
+        </section>
+      </aside>
+    </div>
+
+    <!-- Autoplay unlock banner for mobile browsers -->
+    <div id="audioUnlockBar" class="unlock-bar hidden">
+      <span>Tap to sync &amp; hear room audio</span>
+      <button id="unlockAudioBtn" class="btn btn-primary btn-sm" type="button">Enable Audio</button>
+    </div>
+
+    <!-- Built-in Music Player Bar -->
+    <footer class="player-bar">
+      <div class="progress-wrap">
+        <input
+          id="seekSlider"
+          type="range"
+          min="0"
+          max="100"
+          value="0"
+          step="0.5"
+          aria-label="Seek track"
+          disabled
+        />
+      </div>
+
+      <div class="player-main">
+        <div class="now-playing">
+          <img id="playerThumb" class="player-thumb hidden" alt="" />
+          <div id="playerThumbPlaceholder" class="player-thumb placeholder">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M9 18V5l12-2v13"></path>
+              <circle cx="6" cy="18" r="3"></circle>
+              <circle cx="18" cy="16" r="3"></circle>
+            </svg>
+          </div>
+          <div class="track-meta">
+            <div id="playerTitle" class="track-title">Nothing playing</div>
+            <div id="playerArtist" class="track-artist">Search a song to start</div>
+          </div>
+        </div>
+
+        <div class="player-controls">
+          <span id="timeDisplay" class="time-display">0:00 / 0:00</span>
+
+          <button id="syncBtn" class="icon-btn" type="button" title="Resync with room">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <polyline points="1 20 1 14 7 14"></polyline>
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+            </svg>
+          </button>
+
+          <button id="playPauseBtn" class="play-btn" type="button" aria-label="Play or Pause" disabled>
+            <svg id="playIcon" viewBox="0 0 24 24" fill="currentColor">
+              <polygon points="6 3 20 12 6 21 6 3"></polygon>
+            </svg>
+            <svg id="pauseIcon" class="hidden" viewBox="0 0 24 24" fill="currentColor">
+              <rect x="6" y="4" width="4" height="16"></rect>
+              <rect x="14" y="4" width="4" height="16"></rect>
+            </svg>
+          </button>
+
+          <button id="nextBtn" class="icon-btn" type="button" title="Next track" disabled>
+            <svg viewBox="0 0 24 24" fill="currentColor">
+              <polygon points="5 4 15 12 5 20 5 4"></polygon>
+              <rect x="17" y="5" width="2.5" height="14"></rect>
+            </svg>
+          </button>
+
+          <div class="volume-wrap">
+            <svg class="icon-xs muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+            </svg>
+            <input id="volumeSlider" type="range" min="0" max="1" step="0.02" value="0.85" aria-label="Volume" />
+          </div>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <audio id="audioEl" preload="auto" playsinline></audio>
+  <script src="/app.js"></script>
+</body>
+</html>

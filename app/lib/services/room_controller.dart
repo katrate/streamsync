@@ -1,0 +1,490 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:just_audio/just_audio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
+import '../models/track.dart';
+import 'audio_sync_handler.dart';
+import 'host_server.dart';
+import 'room_code_codec.dart';
+import 'youtube_service.dart';
+
+class RoomController extends ChangeNotifier with WidgetsBindingObserver {
+  final AudioSyncHandler audioHandler;
+  final YouTubeService youtubeService = YouTubeService();
+  final HostServer hostServer = HostServer();
+
+  late String _clientId;
+  String _displayName = 'Listener';
+  String? _activeCode;
+  HostEndpoint? _activeEndpoint;
+  bool _isHost = false;
+  bool _isServerRoom = false;
+  String? _pendingCreateOrJoin; // 'create' or 'join'
+
+  WebSocketChannel? _channel;
+  StreamSubscription? _wsSub;
+  Timer? _reconnectTimer;
+  Timer? _pingTimer;
+  Timer? _driftTimer;
+  int _reconnectAttempts = 0;
+
+  bool _isConnected = false;
+  bool _isLoadingAudio = false;
+  int _clockOffsetMs = 0; // serverTime - clientTime
+  int _bestRttMs = 999999;
+  String? _loadedTrackId;
+  RoomState? _roomState;
+  String? _notice;
+  String? _errorMessage;
+
+  List<TrackItem> _searchResults = [];
+  bool _isSearching = false;
+  String? _searchError;
+
+  RoomController({required this.audioHandler}) {
+    WidgetsBinding.instance.addObserver(this);
+    _bindAudioCallbacks();
+  }
+
+  // Getters
+  String get clientId => _clientId;
+  String get displayName => _displayName;
+  String? get activeCode => _activeCode;
+  bool get isInRoom => _activeCode != null;
+  bool get isHost => _isHost;
+  bool get isConnected => _isConnected;
+  bool get isLoadingAudio => _isLoadingAudio;
+  RoomState? get roomState => _roomState;
+  String? get notice => _notice;
+  String? get errorMessage => _errorMessage;
+  List<TrackItem> get searchResults => _searchResults;
+  bool get isSearching => _isSearching;
+  String? get searchError => _searchError;
+
+  Future<void> init() async {
+    final prefs = await SharedPreferences.getInstance();
+    var id = prefs.getString('streamsync_client_id');
+    if (id == null || id.isEmpty) {
+      id = 'c_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(99999)}';
+      await prefs.setString('streamsync_client_id', id);
+    }
+    _clientId = id;
+    _displayName = prefs.getString('streamsync_name') ?? 'Listener';
+    notifyListeners();
+  }
+
+  void _bindAudioCallbacks() {
+    audioHandler.onRoomPlay = () {
+      _send({'type': 'play', 'position': audioHandler.player.position.inMilliseconds / 1000.0});
+    };
+    audioHandler.onRoomPause = () {
+      _send({'type': 'pause', 'position': audioHandler.player.position.inMilliseconds / 1000.0});
+    };
+    audioHandler.onRoomNext = () => _send({'type': 'next_track'});
+    audioHandler.onRoomSeek = (pos) {
+      audioHandler.localSeek(pos);
+      _send({'type': 'seek', 'position': pos.inMilliseconds / 1000.0});
+    };
+    audioHandler.onTrackEnded = (trackId) {
+      _send({'type': 'track_ended', 'trackId': trackId});
+    };
+    audioHandler.player.playerStateStream.listen((ps) {
+      if (_isLoadingAudio && (ps.playing || ps.processingState == ProcessingState.ready)) {
+        _isLoadingAudio = false;
+        notifyListeners();
+      }
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && isInRoom) {
+      if (!_isConnected) {
+        _connectWebSocket();
+      } else {
+        _send({'type': 'ping', 'clientTime': DateTime.now().millisecondsSinceEpoch});
+        _send({'type': 'sync_request'});
+      }
+    }
+  }
+
+  Future<void> setDisplayName(String name) async {
+    _displayName = name.trim().isEmpty ? 'Listener' : name.trim();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('streamsync_name', _displayName);
+    notifyListeners();
+  }
+
+  Future<bool> createRoom(String name) async {
+    await setDisplayName(name);
+    _errorMessage = null;
+    notifyListeners();
+
+    if (kIsWeb) {
+      final host = Uri.base.host.isEmpty ? 'localhost' : Uri.base.host;
+      final port = Uri.base.hasPort
+          ? Uri.base.port
+          : (Uri.base.scheme == 'https' ? 443 : 80);
+      _isHost = true;
+      _isServerRoom = true;
+      _activeCode = '......';
+      _activeEndpoint = HostEndpoint(host, port);
+      _pendingCreateOrJoin = 'create';
+      _connectWebSocket();
+      return true;
+    }
+
+    try {
+      final code = await hostServer.start(
+        hostClientId: _clientId,
+        youtubeService: youtubeService,
+      );
+      _isHost = true;
+      _isServerRoom = false;
+      _activeCode = code;
+      _activeEndpoint = HostEndpoint('127.0.0.1', hostServer.port);
+      _pendingCreateOrJoin = 'join';
+      _connectWebSocket();
+      return true;
+    } catch (e) {
+      _errorMessage = 'Could not start room host: $e';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<bool> joinRoom(String codeOrIp, String name) async {
+    await setDisplayName(name);
+    _errorMessage = null;
+    final trimmed = codeOrIp.trim().toUpperCase();
+
+    // 6-char codes are hosted on the Node.js server; 7+ char or IP:PORT are native P2P hosts
+    if (kIsWeb && !trimmed.contains('.') && trimmed.length == 6) {
+      final host = Uri.base.host.isEmpty ? 'localhost' : Uri.base.host;
+      final port = Uri.base.hasPort
+          ? Uri.base.port
+          : (Uri.base.scheme == 'https' ? 443 : 80);
+      _isHost = false;
+      _isServerRoom = true;
+      _activeCode = trimmed;
+      _activeEndpoint = HostEndpoint(host, port);
+      _pendingCreateOrJoin = 'join';
+      _connectWebSocket();
+      notifyListeners();
+      return true;
+    }
+
+    final endpoint = RoomCodeCodec.decode(trimmed);
+    if (endpoint == null) {
+      _errorMessage = 'Invalid room code. Check the code and try again.';
+      notifyListeners();
+      return false;
+    }
+
+    _isHost = false;
+    _isServerRoom = false;
+    _activeCode = trimmed;
+    _activeEndpoint = endpoint;
+    _pendingCreateOrJoin = 'join';
+    _connectWebSocket();
+    notifyListeners();
+    return true;
+  }
+
+  void _connectWebSocket() {
+    if (_activeEndpoint == null) return;
+    _wsSub?.cancel();
+    _channel?.sink.close();
+
+    final scheme = (kIsWeb && Uri.base.scheme == 'https') ? 'wss' : 'ws';
+    final uri = Uri.parse('$scheme://${_activeEndpoint!.ip}:${_activeEndpoint!.port}/ws');
+    try {
+      _channel = WebSocketChannel.connect(uri);
+      _wsSub = _channel!.stream.listen(
+        (raw) {
+          if (!_isConnected) {
+            _isConnected = true;
+            _reconnectAttempts = 0;
+            notifyListeners();
+          }
+          _handleMessage(raw as String);
+        },
+        onDone: _onSocketClosed,
+        onError: (_) => _onSocketClosed(),
+      );
+
+      _send({'type': 'ping', 'clientTime': DateTime.now().millisecondsSinceEpoch});
+      if (_pendingCreateOrJoin == 'create') {
+        _pendingCreateOrJoin = 'join';
+        _send({
+          'type': 'create_room',
+          'clientId': _clientId,
+          'name': _displayName,
+        });
+      } else {
+        _send({
+          'type': 'join_room',
+          'clientId': _clientId,
+          'name': _displayName,
+          if (_isServerRoom && _activeCode != null) 'code': _activeCode,
+        });
+      }
+
+      _startTimers();
+    } catch (e) {
+      _onSocketClosed();
+    }
+  }
+
+  void _onSocketClosed() {
+    _isConnected = false;
+    notifyListeners();
+    if (!isInRoom) return;
+
+    final delaySec = min(pow(1.6, _reconnectAttempts).round(), 10);
+    _reconnectAttempts++;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = Timer(Duration(seconds: delaySec), _connectWebSocket);
+  }
+
+  void _startTimers() {
+    _pingTimer?.cancel();
+    _pingTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+      if (_isConnected) {
+        _send({'type': 'ping', 'clientTime': DateTime.now().millisecondsSinceEpoch});
+      }
+    });
+
+    _driftTimer?.cancel();
+    _driftTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      final state = _roomState;
+      if (state == null || !state.isPlaying || state.currentTrack == null || _isLoadingAudio) {
+        return;
+      }
+      final expected = _expectedPositionSec(state);
+      final current = audioHandler.player.position.inMilliseconds / 1000.0;
+      if ((expected - current).abs() > 1.2) {
+        audioHandler.localSeek(Duration(milliseconds: (expected * 1000).round()));
+      }
+    });
+  }
+
+  void _send(Map<String, dynamic> payload) {
+    if (_channel != null) {
+      try {
+        _channel!.sink.add(jsonEncode(payload));
+      } catch (_) {}
+    }
+  }
+
+  void _handleMessage(String raw) {
+    Map<String, dynamic> msg;
+    try {
+      msg = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+    } catch (_) {
+      return;
+    }
+
+    final type = msg['type'] as String? ?? '';
+    if (type == 'error') {
+      _errorMessage = msg['message'] as String? ?? 'Connection error';
+      _activeCode = null;
+      _activeEndpoint = null;
+      _isConnected = false;
+      notifyListeners();
+      return;
+    }
+    if (type == 'pong') {
+      final clientTime = (msg['clientTime'] as num?)?.toInt() ?? 0;
+      final serverTime = (msg['serverTime'] as num?)?.toInt() ?? 0;
+      final rtt = DateTime.now().millisecondsSinceEpoch - clientTime;
+      if (rtt >= 0 && rtt <= _bestRttMs + 80) {
+        if (rtt < _bestRttMs) _bestRttMs = rtt;
+        _clockOffsetMs = (serverTime + rtt ~/ 2) - DateTime.now().millisecondsSinceEpoch;
+      }
+      return;
+    }
+
+    if (type == 'joined' || type == 'room_state') {
+      final stateJson = msg['state'];
+      if (stateJson is Map) {
+        final state = RoomState.fromJson(Map<String, dynamic>.from(stateJson));
+        if (state.serverTimeMs > 0) {
+          _clockOffsetMs = state.serverTimeMs - DateTime.now().millisecondsSinceEpoch;
+        }
+        _roomState = state;
+        _activeCode = state.code.isNotEmpty ? state.code : _activeCode;
+        _syncAudio(state);
+      }
+      if (msg['notice'] is String) {
+        _notice = msg['notice'] as String;
+      }
+      notifyListeners();
+    }
+  }
+
+  double _expectedPositionSec(RoomState state) {
+    if (state.currentTrack == null) return 0.0;
+    if (!state.isPlaying) return state.positionSec;
+    final serverNow = DateTime.now().millisecondsSinceEpoch + _clockOffsetMs;
+    final elapsed = (serverNow - state.updatedAtMs) / 1000.0;
+    final pos = (state.positionSec + elapsed).clamp(0.0, double.infinity);
+    if (state.currentTrack!.durationSec > 0) {
+      return pos.clamp(0.0, state.currentTrack!.durationSec.toDouble());
+    }
+    return pos;
+  }
+
+  Future<void> _syncAudio(RoomState state) async {
+    final track = state.currentTrack;
+    if (track == null) {
+      _loadedTrackId = null;
+      await audioHandler.clearTrack();
+      return;
+    }
+
+    final expectedPos = _expectedPositionSec(state);
+
+    if (_loadedTrackId != track.id) {
+      _loadedTrackId = track.id;
+      _isLoadingAudio = true;
+      notifyListeners();
+
+      try {
+        final String url;
+        if (kIsWeb && _activeEndpoint != null) {
+          url = 'http://${_activeEndpoint!.ip}:${_activeEndpoint!.port}/api/stream/${Uri.encodeComponent(track.id)}';
+        } else {
+          url = await youtubeService.resolveAudioUrl(track.id);
+        }
+        // Re-calculate live position after network resolution
+        final livePos = _expectedPositionSec(_roomState ?? state);
+        await audioHandler.loadTrack(
+          track,
+          url,
+          startPos: Duration(milliseconds: (livePos * 1000).round()),
+        );
+        _isLoadingAudio = false;
+        notifyListeners();
+
+        if ((_roomState ?? state).isPlaying) {
+          // Do not await localPlay(): just_audio's play() Future resolves only when paused/completed.
+          unawaited(audioHandler.localPlay());
+        }
+      } catch (e) {
+        _isLoadingAudio = false;
+        _notice = 'Failed to load audio: $e';
+        notifyListeners();
+      }
+    } else {
+      final currentSec = audioHandler.player.position.inMilliseconds / 1000.0;
+      if ((currentSec - expectedPos).abs() > 1.2) {
+        await audioHandler.localSeek(Duration(milliseconds: (expectedPos * 1000).round()));
+      }
+      if (state.isPlaying && !audioHandler.player.playing) {
+        unawaited(audioHandler.localPlay());
+      } else if (!state.isPlaying && audioHandler.player.playing) {
+        await audioHandler.localPause();
+      }
+    }
+  }
+
+  // --- User Actions ---
+  Future<void> search(String query) async {
+    final q = query.trim();
+    if (q.isEmpty) return;
+    _isSearching = true;
+    _searchError = null;
+    notifyListeners();
+
+    try {
+      if (kIsWeb && _activeEndpoint != null) {
+        final uri = Uri.parse(
+          'http://${_activeEndpoint!.ip}:${_activeEndpoint!.port}/api/search?q=${Uri.encodeQueryComponent(q)}',
+        );
+        final res = await http.get(uri);
+        if (res.statusCode != 200) {
+          throw Exception('Host search returned ${res.statusCode}');
+        }
+        final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+        _searchResults = (decoded['results'] as List<dynamic>? ?? [])
+            .map((e) => TrackItem.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+      } else {
+        _searchResults = await youtubeService.search(q);
+      }
+    } catch (e) {
+      _searchError = 'Search failed: $e';
+    } finally {
+      _isSearching = false;
+      notifyListeners();
+    }
+  }
+
+  void playTrack(TrackItem track) => _send({'type': 'play_track', 'track': track.toJson()});
+  void addToQueue(TrackItem track) => _send({'type': 'add_to_queue', 'track': track.toJson()});
+  void removeFromQueue(int index) => _send({'type': 'remove_from_queue', 'index': index});
+  void togglePlayPause() {
+    final state = _roomState;
+    if (state == null || state.currentTrack == null) return;
+    final pos = audioHandler.player.position.inMilliseconds / 1000.0;
+    _send({'type': state.isPlaying ? 'pause' : 'play', 'position': pos});
+  }
+
+  void seekTo(double seconds) {
+    audioHandler.localSeek(Duration(milliseconds: (seconds * 1000).round()));
+    _send({'type': 'seek', 'position': seconds});
+  }
+
+  void nextTrack() => _send({'type': 'next_track'});
+
+  void syncNow() {
+    _send({'type': 'ping', 'clientTime': DateTime.now().millisecondsSinceEpoch});
+    _send({'type': 'sync_request'});
+    _notice = 'Synced with room';
+    notifyListeners();
+  }
+
+  void clearNotice() {
+    _notice = null;
+  }
+
+  Future<void> leaveRoom() async {
+    _send({'type': 'leave_room'});
+    _reconnectTimer?.cancel();
+    _pingTimer?.cancel();
+    _driftTimer?.cancel();
+    await _wsSub?.cancel();
+    await _channel?.sink.close();
+    _channel = null;
+    _activeCode = null;
+    _activeEndpoint = null;
+    _roomState = null;
+    _loadedTrackId = null;
+    _isConnected = false;
+    await audioHandler.clearTrack();
+    if (_isHost) {
+      await hostServer.stop();
+      _isHost = false;
+    }
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _reconnectTimer?.cancel();
+    _pingTimer?.cancel();
+    _driftTimer?.cancel();
+    _wsSub?.cancel();
+    _channel?.sink.close();
+    hostServer.stop();
+    youtubeService.dispose();
+    super.dispose();
+  }
+}

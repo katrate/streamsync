@@ -1,0 +1,23 @@
+name: Keep Render Server Alive 24/7
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping StreamSync health endpoint
+        env:
+          RENDER_URL: ${{ vars.RENDER_URL }}
+        run: |
+          if [ -z "$RENDER_URL" ]; then
+            echo "RENDER_URL repository variable is not set yet. Set it in GitHub -> Settings -> Secrets and variables -> Actions -> Variables."
+            exit 0
+          fi
+          TARGET="${RENDER_URL%/}/api/health"
+          echo "Pinging $TARGET"
+          curl -fsS --max-time 30 "$TARGET"
+          echo ""

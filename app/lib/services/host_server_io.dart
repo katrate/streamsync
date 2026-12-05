@@ -1,0 +1,456 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:network_info_plus/network_info_plus.dart';
+import '../models/track.dart';
+import 'room_code_codec.dart';
+import 'youtube_service.dart';
+
+class _HostMember {
+  final String clientId;
+  String name;
+  bool connected;
+  WebSocket? socket;
+  Timer? graceTimer;
+
+  _HostMember({
+    required this.clientId,
+    required this.name,
+    required this.connected,
+    this.socket,
+  });
+}
+
+/// Runs on the room creator's device (Android, iOS, Windows, macOS, Linux)
+/// to coordinate room state, sync timestamps, and proxy search/audio for web clients.
+class HostServer {
+  static const Duration memberGraceDuration = Duration(minutes: 15);
+
+  HttpServer? _server;
+  String? _roomCode;
+  String? _hostClientId;
+  String? _localIp;
+  int _port = RoomCodeCodec.defaultPort;
+  YouTubeService? _youtubeService;
+
+  TrackItem? _currentTrack;
+  final List<TrackItem> _queue = [];
+  bool _isPlaying = false;
+  double _positionSec = 0.0;
+  int _updatedAtMs = DateTime.now().millisecondsSinceEpoch;
+  Timer? _autoAdvanceTimer;
+
+  final Map<String, _HostMember> _members = {};
+
+  bool get isRunning => _server != null;
+  String? get roomCode => _roomCode;
+  String? get localIp => _localIp;
+  int get port => _port;
+
+  Future<String> _detectLocalIp() async {
+    try {
+      final wifiIp = await NetworkInfo().getWifiIP();
+      if (wifiIp != null && wifiIp.isNotEmpty && !wifiIp.startsWith('127.')) {
+        return wifiIp;
+      }
+    } catch (_) {}
+
+    final interfaces = await NetworkInterface.list(
+      type: InternetAddressType.IPv4,
+      includeLoopback: false,
+    );
+    for (final iface in interfaces) {
+      for (final addr in iface.addresses) {
+        final ip = addr.address;
+        if (!ip.startsWith('127.') && !ip.startsWith('169.254.')) {
+          return ip;
+        }
+      }
+    }
+    return '127.0.0.1';
+  }
+
+  void _addCors(HttpResponse res) {
+    res.headers.set('Access-Control-Allow-Origin', '*');
+    res.headers.set('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.headers.set('Access-Control-Allow-Headers', 'Range, Content-Type');
+  }
+
+  Future<String> start({
+    required String hostClientId,
+    required YouTubeService youtubeService,
+  }) async {
+    await stop();
+    _hostClientId = hostClientId;
+    _youtubeService = youtubeService;
+    _localIp = await _detectLocalIp();
+
+    try {
+      _server = await HttpServer.bind(InternetAddress.anyIPv4, RoomCodeCodec.defaultPort, shared: true);
+      _port = RoomCodeCodec.defaultPort;
+    } catch (_) {
+      _server = await HttpServer.bind(InternetAddress.anyIPv4, 0, shared: true);
+      _port = _server!.port;
+    }
+
+    _roomCode = RoomCodeCodec.encode(_localIp!, port: _port);
+
+    _server!.listen((HttpRequest req) async {
+      _addCors(req.response);
+      if (req.method == 'OPTIONS') {
+        req.response.statusCode = HttpStatus.noContent;
+        await req.response.close();
+        return;
+      }
+
+      if (req.uri.path == '/ws' && WebSocketTransformer.isUpgradeRequest(req)) {
+        final socket = await WebSocketTransformer.upgrade(req);
+        _handleSocket(socket);
+        return;
+      }
+
+      if (req.uri.path == '/health') {
+        req.response
+          ..statusCode = HttpStatus.ok
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode({'ok': true, 'code': _roomCode}));
+        await req.response.close();
+        return;
+      }
+
+      if (req.uri.path == '/api/search') {
+        final q = req.uri.queryParameters['q'] ?? '';
+        try {
+          final results = await (_youtubeService?.search(q) ?? Future.value(<TrackItem>[]));
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'results': results.map((e) => e.toJson()).toList()}));
+        } catch (e) {
+          req.response
+            ..statusCode = HttpStatus.internalServerError
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'error': e.toString()}));
+        }
+        await req.response.close();
+        return;
+      }
+
+      if (req.uri.path.startsWith('/api/stream/')) {
+        final videoId = req.uri.path.substring('/api/stream/'.length);
+        await _proxyStream(req, videoId);
+        return;
+      }
+
+      req.response.statusCode = HttpStatus.notFound;
+      await req.response.close();
+    });
+
+    return _roomCode!;
+  }
+
+  Future<void> _proxyStream(HttpRequest req, String videoId) async {
+    if (videoId.isEmpty || _youtubeService == null) {
+      req.response.statusCode = HttpStatus.badRequest;
+      await req.response.close();
+      return;
+    }
+
+    final client = HttpClient();
+    try {
+      final streamUrl = await _youtubeService!.resolveAudioUrl(videoId);
+      final upstreamReq = await client.getUrl(Uri.parse(streamUrl));
+      final rangeHeader = req.headers.value(HttpHeaders.rangeHeader);
+      if (rangeHeader != null) {
+        upstreamReq.headers.set(HttpHeaders.rangeHeader, rangeHeader);
+      }
+      final upstreamRes = await upstreamReq.close();
+
+      req.response.statusCode = upstreamRes.statusCode;
+      req.response.headers.set(
+        HttpHeaders.contentTypeHeader,
+        upstreamRes.headers.contentType?.toString() ?? 'audio/mp4',
+      );
+      final acceptRanges = upstreamRes.headers.value(HttpHeaders.acceptRangesHeader);
+      if (acceptRanges != null) {
+        req.response.headers.set(HttpHeaders.acceptRangesHeader, acceptRanges);
+      }
+      final contentLength = upstreamRes.headers.value(HttpHeaders.contentLengthHeader);
+      if (contentLength != null) {
+        req.response.headers.set(HttpHeaders.contentLengthHeader, contentLength);
+      }
+      final contentRange = upstreamRes.headers.value(HttpHeaders.contentRangeHeader);
+      if (contentRange != null) {
+        req.response.headers.set(HttpHeaders.contentRangeHeader, contentRange);
+      }
+
+      await upstreamRes.pipe(req.response);
+    } catch (_) {
+      req.response.statusCode = HttpStatus.internalServerError;
+      await req.response.close();
+    } finally {
+      client.close();
+    }
+  }
+
+  double _livePosition() {
+    if (_currentTrack == null) return 0.0;
+    if (!_isPlaying) return _positionSec;
+    final elapsed = (DateTime.now().millisecondsSinceEpoch - _updatedAtMs) / 1000.0;
+    final pos = _positionSec + elapsed;
+    if (_currentTrack!.durationSec > 0) {
+      return pos.clamp(0.0, _currentTrack!.durationSec.toDouble());
+    }
+    return pos;
+  }
+
+  void _scheduleAutoAdvance() {
+    _autoAdvanceTimer?.cancel();
+    _autoAdvanceTimer = null;
+    if (!_isPlaying || _currentTrack == null || _currentTrack!.durationSec <= 0) return;
+
+    final remaining = (_currentTrack!.durationSec - _livePosition()).clamp(0.0, 86400.0);
+    _autoAdvanceTimer = Timer(
+      Duration(milliseconds: ((remaining + 1.5) * 1000).ceil()),
+      () => _advanceTrack('Auto-advance'),
+    );
+  }
+
+  void _advanceTrack(String actor) {
+    _autoAdvanceTimer?.cancel();
+    _autoAdvanceTimer = null;
+    if (_queue.isNotEmpty) {
+      _currentTrack = _queue.removeAt(0);
+      _positionSec = 0.0;
+      _isPlaying = true;
+      _updatedAtMs = DateTime.now().millisecondsSinceEpoch;
+      _scheduleAutoAdvance();
+      _broadcastRoom('$actor started next track');
+    } else {
+      _isPlaying = false;
+      _positionSec = _currentTrack?.durationSec.toDouble() ?? 0.0;
+      _updatedAtMs = DateTime.now().millisecondsSinceEpoch;
+      _broadcastRoom('Queue finished');
+    }
+  }
+
+  Map<String, dynamic> _serializeState() {
+    return {
+      'code': _roomCode ?? '',
+      'hostClientId': _hostClientId ?? '',
+      'currentTrack': _currentTrack?.toJson(),
+      'queue': _queue.map((t) => t.toJson()).toList(),
+      'isPlaying': _isPlaying,
+      'positionSec': _positionSec,
+      'updatedAtMs': _updatedAtMs,
+      'serverTimeMs': DateTime.now().millisecondsSinceEpoch,
+      'members': _members.values
+          .map((m) => {
+                'clientId': m.clientId,
+                'name': m.name,
+                'connected': m.connected,
+                'isHost': m.clientId == _hostClientId,
+              })
+          .toList(),
+    };
+  }
+
+  void _broadcastRoom([String? notice]) {
+    final payload = jsonEncode({
+      'type': 'room_state',
+      'state': _serializeState(),
+      'notice': ?notice,
+    });
+    for (final m in _members.values) {
+      if (m.socket != null && m.socket!.readyState == WebSocket.open) {
+        m.socket!.add(payload);
+      }
+    }
+  }
+
+  void _handleSocket(WebSocket socket) {
+    String? boundClientId;
+
+    socket.listen(
+      (raw) {
+        Map<String, dynamic> msg;
+        try {
+          msg = Map<String, dynamic>.from(jsonDecode(raw as String) as Map);
+        } catch (_) {
+          return;
+        }
+
+        final type = msg['type'] as String? ?? '';
+        if (type == 'ping') {
+          socket.add(jsonEncode({
+            'type': 'pong',
+            'clientTime': msg['clientTime'],
+            'serverTime': DateTime.now().millisecondsSinceEpoch,
+          }));
+          return;
+        }
+
+        if (type == 'join_room') {
+          final clientId = (msg['clientId'] as String? ?? '').trim();
+          final name = ((msg['name'] as String? ?? 'Listener').trim()).isEmpty
+              ? 'Listener'
+              : (msg['name'] as String).trim();
+          if (clientId.isEmpty) return;
+
+          boundClientId = clientId;
+          final existing = _members[clientId];
+          String? notice;
+          if (existing != null) {
+            existing.graceTimer?.cancel();
+            existing.graceTimer = null;
+            if (existing.socket != null && existing.socket != socket) {
+              existing.socket!.close();
+            }
+            existing.socket = socket;
+            existing.name = name;
+            existing.connected = true;
+          } else {
+            _members[clientId] = _HostMember(
+              clientId: clientId,
+              name: name,
+              connected: true,
+              socket: socket,
+            );
+            if (clientId != _hostClientId) {
+              notice = '$name joined';
+            }
+          }
+
+          socket.add(jsonEncode({
+            'type': 'joined',
+            'state': _serializeState(),
+          }));
+          _broadcastRoom(notice);
+          return;
+        }
+
+        if (type == 'leave_room' && boundClientId != null) {
+          final removed = _members.remove(boundClientId);
+          removed?.graceTimer?.cancel();
+          _broadcastRoom('${removed?.name ?? 'Someone'} left');
+          return;
+        }
+
+        final actor = _members[boundClientId]?.name ?? 'Someone';
+
+        switch (type) {
+          case 'sync_request':
+            socket.add(jsonEncode({
+              'type': 'room_state',
+              'state': _serializeState(),
+            }));
+            break;
+          case 'play_track':
+            final trackJson = msg['track'];
+            if (trackJson is Map) {
+              final track = TrackItem.fromJson(Map<String, dynamic>.from(trackJson));
+              _currentTrack = track;
+              _positionSec = 0.0;
+              _isPlaying = true;
+              _updatedAtMs = DateTime.now().millisecondsSinceEpoch;
+              _scheduleAutoAdvance();
+              _broadcastRoom('$actor played "${track.title}"');
+            }
+            break;
+          case 'add_to_queue':
+            final trackJson = msg['track'];
+            if (trackJson is Map) {
+              final track = TrackItem.fromJson(Map<String, dynamic>.from(trackJson));
+              if (_currentTrack == null) {
+                _currentTrack = track;
+                _positionSec = 0.0;
+                _isPlaying = true;
+                _updatedAtMs = DateTime.now().millisecondsSinceEpoch;
+                _scheduleAutoAdvance();
+                _broadcastRoom('$actor started "${track.title}"');
+              } else {
+                _queue.add(track);
+                _broadcastRoom('$actor queued "${track.title}"');
+              }
+            }
+            break;
+          case 'remove_from_queue':
+            final idx = (msg['index'] as num?)?.toInt() ?? -1;
+            if (idx >= 0 && idx < _queue.length) {
+              final removed = _queue.removeAt(idx);
+              _broadcastRoom('$actor removed "${removed.title}"');
+            }
+            break;
+          case 'play':
+            if (_currentTrack == null) break;
+            _positionSec = (msg['position'] as num?)?.toDouble() ?? _livePosition();
+            _isPlaying = true;
+            _updatedAtMs = DateTime.now().millisecondsSinceEpoch;
+            _scheduleAutoAdvance();
+            _broadcastRoom();
+            break;
+          case 'pause':
+            if (_currentTrack == null) break;
+            _positionSec = (msg['position'] as num?)?.toDouble() ?? _livePosition();
+            _isPlaying = false;
+            _updatedAtMs = DateTime.now().millisecondsSinceEpoch;
+            _autoAdvanceTimer?.cancel();
+            _broadcastRoom();
+            break;
+          case 'seek':
+            if (_currentTrack == null) break;
+            final target = ((msg['position'] as num?)?.toDouble() ?? 0.0).clamp(
+              0.0,
+              _currentTrack!.durationSec > 0 ? _currentTrack!.durationSec.toDouble() : 86400.0,
+            );
+            _positionSec = target;
+            _updatedAtMs = DateTime.now().millisecondsSinceEpoch;
+            _scheduleAutoAdvance();
+            _broadcastRoom();
+            break;
+          case 'next_track':
+            _advanceTrack(actor);
+            break;
+          case 'track_ended':
+            final tid = msg['trackId'] as String?;
+            if (_currentTrack != null &&
+                tid == _currentTrack!.id &&
+                _isPlaying &&
+                DateTime.now().millisecondsSinceEpoch - _updatedAtMs > 2000) {
+              _advanceTrack('Auto-advance');
+            }
+            break;
+        }
+      },
+      onDone: () {
+        if (boundClientId == null) return;
+        final member = _members[boundClientId];
+        if (member == null || member.socket != socket) return;
+        member.connected = false;
+        member.socket = null;
+        member.graceTimer = Timer(memberGraceDuration, () {
+          _members.remove(member.clientId);
+          _broadcastRoom('${member.name} timed out');
+        });
+        _broadcastRoom();
+      },
+      onError: (_) {},
+    );
+  }
+
+  Future<void> stop() async {
+    _autoAdvanceTimer?.cancel();
+    _autoAdvanceTimer = null;
+    for (final m in _members.values) {
+      m.graceTimer?.cancel();
+      await m.socket?.close();
+    }
+    _members.clear();
+    _queue.clear();
+    _currentTrack = null;
+    _isPlaying = false;
+    await _server?.close(force: true);
+    _server = null;
+    _roomCode = null;
+  }
+}

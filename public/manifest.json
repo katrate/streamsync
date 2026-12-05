@@ -1,0 +1,16 @@
+{
+  "name": "StreamSync",
+  "short_name": "StreamSync",
+  "description": "Listen to music together in real-time",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0d13",
+  "theme_color": "#0b0d13",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='42' fill='%236366f1'/%3E%3Cpath d='M74 134a18 18 0 1 1-12-17V58l72-14v76a18 18 0 1 1-12-17V64L74 74v60z' fill='%23fff'/%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml"
+    }
+  ]
+}
