@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
@@ -10,16 +11,101 @@ const PORT = process.env.PORT || 3000;
 const MEMBER_GRACE_MS = 15 * 60 * 1000; // Keep member slot for 15 mins if phone sleeps/disconnects
 const ROOM_EMPTY_GRACE_MS = 30 * 60 * 1000; // Keep empty room alive for 30 mins
 const STREAM_CACHE_TTL_MS = 3 * 60 * 60 * 1000; // 3 hours
+const MAX_ROOMS = 200;
+const MAX_MEMBERS_PER_ROOM = 50;
+const MAX_QUEUE_LENGTH = 50;
 
 const app = express();
-app.use(express.json());
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '16kb' }));
 app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  if (req.path.startsWith('/api/')) {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
+  }
   if (req.method === 'OPTIONS') return res.status(204).end();
   next();
 });
+
+// In-memory sliding-window rate limiter
+const rateBuckets = new Map();
+function checkRateLimit(key, maxRequests, windowMs) {
+  const now = Date.now();
+  let bucket = rateBuckets.get(key);
+  if (!bucket || bucket.resetAt <= now) {
+    bucket = { count: 1, resetAt: now + windowMs };
+    rateBuckets.set(key, bucket);
+    return true;
+  }
+  if (bucket.count >= maxRequests) return false;
+  bucket.count += 1;
+  return true;
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, b] of rateBuckets.entries()) {
+    if (b.resetAt <= now) rateBuckets.delete(k);
+  }
+}, 60 * 1000);
+
+function getClientIp(req) {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.length > 0) {
+    return fwd.split(',')[0].trim();
+  }
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function toPublicId(clientId) {
+  return crypto.createHash('sha256').update(String(clientId)).digest('hex').slice(0, 12);
+}
+
+function isValidClientId(id) {
+  return typeof id === 'string' && /^[a-zA-Z0-9_-]{8,64}$/.test(id);
+}
+
+function sanitizeTrack(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || '').trim();
+  if (!/^[a-zA-Z0-9_-]{6,20}$/.test(id)) return null;
+
+  const title = String(raw.title || 'Untitled Track').replace(/[\x00-\x1F\x7F]/g, '').trim().slice(0, 160) || 'Untitled Track';
+  const author = String(raw.author || 'YouTube').replace(/[\x00-\x1F\x7F]/g, '').trim().slice(0, 80) || 'YouTube';
+  const rawDur = Number(raw.durationSec ?? raw.duration ?? 0);
+  const duration = Number.isFinite(rawDur) && rawDur >= 0 && rawDur <= 86400 ? Math.floor(rawDur) : 0;
+
+  let thumbnail = `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+  const rawThumb = String(raw.thumbnailUrl ?? raw.thumbnail ?? '').trim();
+  if (rawThumb) {
+    try {
+      const parsed = new URL(rawThumb);
+      if (
+        parsed.protocol === 'https:' &&
+        (parsed.hostname.endsWith('.ytimg.com') ||
+          parsed.hostname === 'i.ytimg.com' ||
+          parsed.hostname.endsWith('.googleusercontent.com'))
+      ) {
+        thumbnail = rawThumb.slice(0, 300);
+      }
+    } catch {}
+  }
+
+  return {
+    id,
+    title,
+    author,
+    duration,
+    durationSec: duration,
+    durationText: formatDuration(duration),
+    thumbnail,
+    thumbnailUrl: thumbnail,
+  };
+}
 const flutterWebDir = path.join(__dirname, 'app', 'build', 'web');
 const staticDir = fs.existsSync(flutterWebDir) ? flutterWebDir : path.join(__dirname, 'public');
 app.use(
@@ -140,7 +226,11 @@ app.get('/api/health', (_req, res) => {
 });
 
 app.get('/api/search', async (req, res) => {
-  const q = String(req.query.q || '').trim();
+  const ip = getClientIp(req);
+  if (!checkRateLimit(`search:${ip}`, 20, 60 * 1000)) {
+    return res.status(429).json({ error: 'Too many searches. Please wait a moment.' });
+  }
+  const q = String(req.query.q || '').replace(/[\x00-\x1F\x7F]/g, '').trim().slice(0, 120);
   if (!q) {
     return res.status(400).json({ error: 'Search query is required.' });
   }
@@ -184,6 +274,10 @@ app.get('/api/search', async (req, res) => {
 });
 
 app.get('/api/stream/:videoId', async (req, res) => {
+  const ip = getClientIp(req);
+  if (!checkRateLimit(`stream:${ip}`, 60, 60 * 1000)) {
+    return res.status(429).json({ error: 'Too many stream requests.' });
+  }
   const { videoId } = req.params;
   if (!/^[a-zA-Z0-9_-]{6,20}$/.test(videoId)) {
     return res.status(400).json({ error: 'Invalid video ID.' });
@@ -197,7 +291,7 @@ app.get('/api/stream/:videoId', async (req, res) => {
         streamInfo.headers['User-Agent'] ||
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
     };
-    if (req.headers.range) {
+    if (req.headers.range && /^bytes=\d+-\d*$/.test(req.headers.range)) {
       fetchHeaders.Range = req.headers.range;
     }
 
@@ -255,7 +349,7 @@ function generateRoomCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let code = '';
   for (let i = 0; i < 6; i++) {
-    code += chars[Math.floor(Math.random() * chars.length)];
+    code += chars[crypto.randomInt(chars.length)];
   }
   return rooms.has(code) ? generateRoomCode() : code;
 }
@@ -309,7 +403,7 @@ function advanceRoomTrack(room, actorName = 'System') {
 
 function serializeRoom(room) {
   const members = Array.from(room.members.values()).map((m) => ({
-    clientId: m.clientId,
+    clientId: toPublicId(m.clientId),
     name: m.name,
     connected: m.connected,
     isHost: m.clientId === room.hostClientId,
@@ -317,7 +411,7 @@ function serializeRoom(room) {
 
   return {
     code: room.code,
-    hostClientId: room.hostClientId,
+    hostClientId: toPublicId(room.hostClientId),
     currentTrack: room.currentTrack,
     queue: room.queue,
     isPlaying: room.isPlaying,
@@ -376,24 +470,40 @@ function removeMemberFromRoom(room, clientId, reason = null) {
 }
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 32 * 1024 });
 
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, req) => {
   ws.isAlive = true;
   ws.clientId = null;
   ws.roomCode = null;
+  ws.remoteIp = getClientIp(req);
+  ws.msgWindowStart = Date.now();
+  ws.msgCount = 0;
 
   ws.on('pong', () => {
     ws.isAlive = true;
   });
 
   ws.on('message', (raw) => {
+    const now = Date.now();
+    if (now - ws.msgWindowStart > 5000) {
+      ws.msgWindowStart = now;
+      ws.msgCount = 1;
+    } else {
+      ws.msgCount += 1;
+      if (ws.msgCount > 25) {
+        ws.send(JSON.stringify({ type: 'error', message: 'Rate limit exceeded.' }));
+        return;
+      }
+    }
+
     let msg;
     try {
       msg = JSON.parse(raw.toString());
     } catch {
       return;
     }
+    if (!msg || typeof msg !== 'object') return;
 
     if (msg.type === 'ping') {
       ws.send(JSON.stringify({ type: 'pong', clientTime: msg.clientTime, serverTime: Date.now() }));
@@ -401,9 +511,20 @@ wss.on('connection', (ws) => {
     }
 
     if (msg.type === 'create_room') {
-      const name = String(msg.name || 'Listener').trim().slice(0, 24) || 'Listener';
+      if (!checkRateLimit(`create:${ws.remoteIp}`, 10, 60 * 1000)) {
+        ws.send(JSON.stringify({ type: 'error', message: 'Too many rooms created. Try again shortly.' }));
+        return;
+      }
+      if (rooms.size >= MAX_ROOMS) {
+        ws.send(JSON.stringify({ type: 'error', message: 'Server room capacity reached. Try again later.' }));
+        return;
+      }
+      const name = String(msg.name || 'Listener').replace(/[\x00-\x1F\x7F]/g, '').trim().slice(0, 24) || 'Listener';
       const clientId = String(msg.clientId || '').trim();
-      if (!clientId) return;
+      if (!isValidClientId(clientId)) {
+        ws.send(JSON.stringify({ type: 'error', message: 'Invalid client session ID.' }));
+        return;
+      }
 
       const code = generateRoomCode();
       const room = {
@@ -433,15 +554,18 @@ wss.on('connection', (ws) => {
       ws.clientId = clientId;
       ws.roomCode = code;
 
-      ws.send(JSON.stringify({ type: 'joined', state: serializeRoom(room) }));
+      ws.send(JSON.stringify({ type: 'joined', selfId: toPublicId(clientId), state: serializeRoom(room) }));
       return;
     }
 
     if (msg.type === 'join_room') {
       const code = String(msg.code || '').trim().toUpperCase();
-      const name = String(msg.name || 'Listener').trim().slice(0, 24) || 'Listener';
+      const name = String(msg.name || 'Listener').replace(/[\x00-\x1F\x7F]/g, '').trim().slice(0, 24) || 'Listener';
       const clientId = String(msg.clientId || '').trim();
-      if (!clientId || !code) return;
+      if (!isValidClientId(clientId) || !/^[A-Z0-9]{4,8}$/.test(code)) {
+        ws.send(JSON.stringify({ type: 'error', message: 'Invalid room code or session ID.' }));
+        return;
+      }
 
       const room = rooms.get(code);
       if (!room) {
@@ -467,6 +591,10 @@ wss.on('connection', (ws) => {
         existing.lastSeen = Date.now();
         existing.disconnectTimer = null;
       } else {
+        if (room.members.size >= MAX_MEMBERS_PER_ROOM) {
+          ws.send(JSON.stringify({ type: 'error', message: 'Room is full.' }));
+          return;
+        }
         room.members.set(clientId, {
           clientId,
           name,
@@ -481,7 +609,7 @@ wss.on('connection', (ws) => {
       ws.clientId = clientId;
       ws.roomCode = code;
 
-      ws.send(JSON.stringify({ type: 'joined', state: serializeRoom(room) }));
+      ws.send(JSON.stringify({ type: 'joined', selfId: toPublicId(clientId), state: serializeRoom(room) }));
       if (notice) broadcastRoom(room, notice);
       else broadcastRoom(room);
       return;
@@ -515,8 +643,8 @@ wss.on('connection', (ws) => {
         break;
       }
       case 'play_track': {
-        const track = msg.track;
-        if (!track || !track.id) break;
+        const track = sanitizeTrack(msg.track);
+        if (!track) break;
         room.currentTrack = track;
         room.position = 0;
         room.isPlaying = true;
@@ -528,8 +656,8 @@ wss.on('connection', (ws) => {
         break;
       }
       case 'add_to_queue': {
-        const track = msg.track;
-        if (!track || !track.id) break;
+        const track = sanitizeTrack(msg.track);
+        if (!track) break;
         if (!room.currentTrack) {
           room.currentTrack = track;
           room.position = 0;
@@ -538,6 +666,10 @@ wss.on('connection', (ws) => {
           scheduleAutoAdvance(room);
           broadcastRoom(room, `${actorName} started "${track.title}"`);
         } else {
+          if (room.queue.length >= MAX_QUEUE_LENGTH) {
+            ws.send(JSON.stringify({ type: 'error', message: `Queue limit (${MAX_QUEUE_LENGTH}) reached.` }));
+            break;
+          }
           room.queue.push(track);
           broadcastRoom(room, `${actorName} queued "${track.title}"`);
         }

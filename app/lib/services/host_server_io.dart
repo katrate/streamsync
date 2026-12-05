@@ -150,7 +150,7 @@ class HostServer {
   }
 
   Future<void> _proxyStream(HttpRequest req, String videoId) async {
-    if (videoId.isEmpty || _youtubeService == null) {
+    if (!RegExp(r'^[a-zA-Z0-9_-]{6,20}$').hasMatch(videoId) || _youtubeService == null) {
       req.response.statusCode = HttpStatus.badRequest;
       await req.response.close();
       return;
@@ -161,7 +161,7 @@ class HostServer {
       final streamUrl = await _youtubeService!.resolveAudioUrl(videoId);
       final upstreamReq = await client.getUrl(Uri.parse(streamUrl));
       final rangeHeader = req.headers.value(HttpHeaders.rangeHeader);
-      if (rangeHeader != null) {
+      if (rangeHeader != null && RegExp(r'^bytes=\d+-\d*$').hasMatch(rangeHeader)) {
         upstreamReq.headers.set(HttpHeaders.rangeHeader, rangeHeader);
       }
       final upstreamRes = await upstreamReq.close();
@@ -349,6 +349,7 @@ class HostServer {
             final trackJson = msg['track'];
             if (trackJson is Map) {
               final track = TrackItem.fromJson(Map<String, dynamic>.from(trackJson));
+              if (!RegExp(r'^[a-zA-Z0-9_-]{6,20}$').hasMatch(track.id)) break;
               _currentTrack = track;
               _positionSec = 0.0;
               _isPlaying = true;
@@ -361,6 +362,7 @@ class HostServer {
             final trackJson = msg['track'];
             if (trackJson is Map) {
               final track = TrackItem.fromJson(Map<String, dynamic>.from(trackJson));
+              if (!RegExp(r'^[a-zA-Z0-9_-]{6,20}$').hasMatch(track.id)) break;
               if (_currentTrack == null) {
                 _currentTrack = track;
                 _positionSec = 0.0;
@@ -368,7 +370,7 @@ class HostServer {
                 _updatedAtMs = DateTime.now().millisecondsSinceEpoch;
                 _scheduleAutoAdvance();
                 _broadcastRoom('$actor started "${track.title}"');
-              } else {
+              } else if (_queue.length < 50) {
                 _queue.add(track);
                 _broadcastRoom('$actor queued "${track.title}"');
               }

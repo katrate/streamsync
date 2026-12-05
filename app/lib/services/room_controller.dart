@@ -21,6 +21,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   final HostServer hostServer = HostServer();
 
   late String _clientId;
+  String? _selfPublicId;
   String _displayName = 'Listener';
   String? _activeCode;
   HostEndpoint? _activeEndpoint;
@@ -55,6 +56,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
 
   // Getters
   String get clientId => _clientId;
+  String? get selfPublicId => _selfPublicId;
   String get displayName => _displayName;
   String? get activeCode => _activeCode;
   bool get isInRoom => _activeCode != null;
@@ -71,8 +73,10 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
     var id = prefs.getString('streamsync_client_id');
-    if (id == null || id.isEmpty) {
-      id = 'c_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(99999)}';
+    if (id == null || id.length < 16) {
+      final rng = Random.secure();
+      const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-';
+      id = 's_${List.generate(24, (_) => chars[rng.nextInt(chars.length)]).join()}';
       await prefs.setString('streamsync_client_id', id);
     }
     _clientId = id;
@@ -332,6 +336,9 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     if (type == 'joined' || type == 'room_state') {
+      if (msg['selfId'] is String) {
+        _selfPublicId = msg['selfId'] as String;
+      }
       final stateJson = msg['state'];
       if (stateJson is Map) {
         final state = RoomState.fromJson(Map<String, dynamic>.from(stateJson));
@@ -485,6 +492,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     _channel = null;
     _activeCode = null;
     _activeEndpoint = null;
+    _selfPublicId = null;
     _roomState = null;
     _loadedTrackId = null;
     _isConnected = false;

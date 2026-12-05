@@ -329,7 +329,7 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
       separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (_, i) {
         final m = members[i];
-        final isMe = m.clientId == ctrl.clientId;
+        final isMe = m.clientId == (ctrl.selfPublicId ?? ctrl.clientId);
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           decoration: BoxDecoration(
