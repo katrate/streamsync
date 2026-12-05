@@ -228,7 +228,7 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
                 ? Center(
                     child: Text(
                       ctrl.isSearching
-                          ? 'Searching YouTube...'
+                          ? 'Searching...'
                           : 'Search for any song to play together',
                       style: const TextStyle(color: Color(0xFF94A0B8)),
                     ),

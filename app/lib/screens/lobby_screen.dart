@@ -125,7 +125,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                               height: 20,
                               child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                             )
-                          : const Text('Create Room (Anywhere)'),
+                          : const Text('Create Room'),
                     ),
                     if (!kIsWeb) ...[
                       const SizedBox(height: 10),
