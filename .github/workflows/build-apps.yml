@@ -31,7 +31,7 @@ jobs:
           path: StreamSync-Windows.zip
 
   android-apk:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -42,26 +42,13 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-      - name: Configure Gradle Maven Central mirror
-        run: |
-          mkdir -p ~/.gradle/init.d
-          cat << 'EOF' > ~/.gradle/init.d/mirrors.gradle
-          allprojects {
-            repositories {
-              maven { url "https://maven-central.storage-download.googleapis.com/maven2" }
-            }
-          }
-          EOF
       - name: Build Android APK
         working-directory: app
+        shell: pwsh
         run: |
           flutter pub get
-          for i in 1 2 3; do
-            flutter build apk --release && break
-            echo "Attempt $i failed, retrying in 15s..."
-            sleep 15
-          done
-          cp build/app/outputs/flutter-apk/app-release.apk ../StreamSync-Android.apk
+          flutter build apk --release
+          Copy-Item build/app/outputs/flutter-apk/app-release.apk ../StreamSync-Android.apk
       - uses: actions/upload-artifact@v4
         with:
           name: StreamSync-Android
