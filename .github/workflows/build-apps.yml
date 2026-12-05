@@ -145,7 +145,7 @@ jobs:
             echo 'Web build unchanged; nothing to push.'
             exit 0
           fi
-          git commit -m 'chore(web): refresh Flutter web build from CI'
+          git commit -m 'chore(web): refresh Flutter web build from CI [skip ci]'
           git push
 
   release:
