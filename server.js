@@ -275,12 +275,17 @@ async function resolveAudioStream(videoId) {
     .map((line) => line.trim())
     .find((line) => line.startsWith('http'));
 
+  // Try Piped early if yt-dlp didn't return a usable URL.
+  // This avoids hammering YouTube's blocked datacenter IP first.
   if (!resolvedUrl) {
     const piped = await resolveViaPiped(videoId);
     if (piped) {
       streamCache.set(videoId, piped);
       return piped;
     }
+  }
+
+  if (!resolvedUrl) {
     throw new Error('Could not resolve playable audio stream.');
   }
 
@@ -297,7 +302,12 @@ async function resolveAudioStream(videoId) {
 // --- HTTP API ---
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, ytDlpReady: Boolean(ytDlpCmd), serverTime: Date.now() });
+  res.json({
+    ok: true,
+    ytDlpReady: Boolean(ytDlpCmd),
+    cookiesLoaded: Boolean(COOKIES_PATH && fs.existsSync(COOKIES_PATH)),
+    serverTime: Date.now(),
+  });
 });
 
 app.get('/api/search', async (req, res) => {
@@ -380,7 +390,13 @@ app.get('/api/stream/:videoId', async (req, res) => {
     }
 
     if (!upstream.ok && upstream.status !== 206) {
-      return res.status(upstream.status).end();
+      const failedStatus = upstream.status;
+      const safeDetail =
+        failedStatus === 403 ? 'youtube_blocked' :
+        failedStatus === 410 ? 'stream_gone' :
+        failedStatus === 429 ? 'rate_limited' : 'stream_error';
+      console.error(`Stream fetch failed for ${videoId}: ${failedStatus}`);
+      return res.status(502).json({ error: 'Could not stream audio.', code: safeDetail });
     }
 
     res.status(upstream.status);
