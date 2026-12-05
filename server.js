@@ -341,7 +341,8 @@ app.get('/api/stream/:videoId', async (req, res) => {
   } catch (err) {
     console.error('Stream error:', err.message);
     if (!res.headersSent) {
-      res.status(500).json({ error: 'Could not stream audio.' });
+      const safeDetail = String(err.message || '').split('\n')[0].slice(0, 180);
+      res.status(500).json({ error: 'Could not stream audio.', detail: safeDetail });
     }
   }
 });
