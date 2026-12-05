@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../services/room_controller.dart';
 
@@ -27,9 +28,9 @@ class _LobbyScreenState extends State<LobbyScreen> {
     super.dispose();
   }
 
-  Future<void> _onCreateRoom() async {
+  Future<void> _onCreateRoom({bool useCloud = true}) async {
     setState(() => _isBusy = true);
-    await widget.controller.createRoom(_nameController.text);
+    await widget.controller.createRoom(_nameController.text, useCloud: useCloud);
     if (mounted) setState(() => _isBusy = false);
   }
 
@@ -114,7 +115,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                     ),
                     const SizedBox(height: 18),
                     ElevatedButton(
-                      onPressed: _isBusy ? null : _onCreateRoom,
+                      onPressed: _isBusy ? null : () => _onCreateRoom(useCloud: true),
                       style: ElevatedButton.styleFrom(
                         minimumSize: const Size.fromHeight(48),
                       ),
@@ -124,8 +125,19 @@ class _LobbyScreenState extends State<LobbyScreen> {
                               height: 20,
                               child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                             )
-                          : const Text('Create a New Room (Host)'),
+                          : const Text('Create Room (Anywhere)'),
                     ),
+                    if (!kIsWeb) ...[
+                      const SizedBox(height: 10),
+                      OutlinedButton(
+                        onPressed: _isBusy ? null : () => _onCreateRoom(useCloud: false),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size.fromHeight(44),
+                          side: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+                        ),
+                        child: const Text('Create Local Wi-Fi Room (No Server)'),
+                      ),
+                    ],
                     const SizedBox(height: 18),
                     Row(
                       children: [

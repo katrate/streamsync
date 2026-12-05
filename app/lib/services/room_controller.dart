@@ -14,6 +14,8 @@ import 'room_code_codec.dart';
 import 'youtube_service.dart';
 
 class RoomController extends ChangeNotifier with WidgetsBindingObserver {
+  static const String cloudHost = 'streamsync-9mhl.onrender.com';
+
   final AudioSyncHandler audioHandler;
   final YouTubeService youtubeService = YouTubeService();
   final HostServer hostServer = HostServer();
@@ -120,16 +122,23 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  Future<bool> createRoom(String name) async {
+  Future<bool> createRoom(String name, {bool useCloud = true}) async {
     await setDisplayName(name);
     _errorMessage = null;
     notifyListeners();
 
-    if (kIsWeb) {
-      final host = Uri.base.host.isEmpty ? 'localhost' : Uri.base.host;
-      final port = Uri.base.hasPort
-          ? Uri.base.port
-          : (Uri.base.scheme == 'https' ? 443 : 80);
+    if (kIsWeb || useCloud) {
+      final String host;
+      final int port;
+      if (kIsWeb) {
+        host = Uri.base.host.isEmpty ? cloudHost : Uri.base.host;
+        port = Uri.base.hasPort
+            ? Uri.base.port
+            : (Uri.base.scheme == 'https' ? 443 : 80);
+      } else {
+        host = cloudHost;
+        port = 443;
+      }
       _isHost = true;
       _isServerRoom = true;
       _activeCode = '......';
@@ -163,12 +172,20 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     _errorMessage = null;
     final trimmed = codeOrIp.trim().toUpperCase();
 
-    // 6-char codes are hosted on the Node.js server; 7+ char or IP:PORT are native P2P hosts
-    if (kIsWeb && !trimmed.contains('.') && trimmed.length == 6) {
-      final host = Uri.base.host.isEmpty ? 'localhost' : Uri.base.host;
-      final port = Uri.base.hasPort
-          ? Uri.base.port
-          : (Uri.base.scheme == 'https' ? 443 : 80);
+    // 6-char codes connect to the Render cloud server (works from anywhere on Web, APK, EXE, IPA);
+    // 7+ char codes or IP:PORT connect to a local Wi-Fi / hotspot P2P host.
+    if (!trimmed.contains('.') && trimmed.length == 6) {
+      final String host;
+      final int port;
+      if (kIsWeb) {
+        host = Uri.base.host.isEmpty ? cloudHost : Uri.base.host;
+        port = Uri.base.hasPort
+            ? Uri.base.port
+            : (Uri.base.scheme == 'https' ? 443 : 80);
+      } else {
+        host = cloudHost;
+        port = 443;
+      }
       _isHost = false;
       _isServerRoom = true;
       _activeCode = trimmed;
@@ -201,8 +218,12 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     _wsSub?.cancel();
     _channel?.sink.close();
 
-    final scheme = (kIsWeb && Uri.base.scheme == 'https') ? 'wss' : 'ws';
-    final uri = Uri.parse('$scheme://${_activeEndpoint!.ip}:${_activeEndpoint!.port}/ws');
+    final useWss = (_activeEndpoint!.port == 443) || (kIsWeb && Uri.base.scheme == 'https');
+    final scheme = useWss ? 'wss' : 'ws';
+    final portPart = (_activeEndpoint!.port == 443 || _activeEndpoint!.port == 80)
+        ? ''
+        : ':${_activeEndpoint!.port}';
+    final uri = Uri.parse('$scheme://${_activeEndpoint!.ip}$portPart/ws');
     try {
       _channel = WebSocketChannel.connect(uri);
       _wsSub = _channel!.stream.listen(
