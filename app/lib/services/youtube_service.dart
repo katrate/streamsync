@@ -12,30 +12,37 @@ class _CachedStream {
 
 /// Client-side YouTube access via the InnerTube API — no cookies, no server.
 ///
-/// Search uses the WEB InnerTube client; stream resolution uses the IOS
-/// InnerTube client, which returns direct (unciphered) stream URLs and does
-/// not require a PoToken. This is the same device-side approach used by
-/// apps like Obsidian Music / SimpMusic: the request goes out from the
-/// user's own IP, so YouTube serves it normally.
+/// Search uses the WEB InnerTube client; stream resolution uses the VISIONOS
+/// InnerTube client. VISIONOS returns direct (unciphered) stream URLs that are
+/// *not* subject to the GVS proof-of-origin byte-range restriction — the IOS
+/// client's URLs only serve the first ~70s of media, which makes Windows
+/// (Media Foundation) stall at 0:00. VISIONOS needs a `visitorData` identity
+/// minted from the watch page or YouTube answers with a bot check.
+///
+/// The request goes out from the user's own IP, so YouTube serves it normally.
 class YouTubeService {
   static const _searchEndpoint =
       'https://www.youtube.com/youtubei/v1/search'
       '?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8&prettyPrint=false';
   static const _playerEndpoint =
       'https://www.youtube.com/youtubei/v1/player'
-      '?key=AIzaSyB-63vPrdThhKuerbB2N_l7Kwwcxj6yUAc&prettyPrint=false';
+      '?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8&prettyPrint=false';
 
   static const _webClientVersion = '2.20261203.03.00';
   static const _browserUa =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-  static const _iosUa =
-      'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)';
+  static const _visionosUa =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 '
+      '(KHTML, like Gecko) Version/26.0 Safari/605.1.15';
 
   static const _timeout = Duration(seconds: 25);
   static const _cacheTtl = Duration(hours: 2);
+  static const _visitorTtl = Duration(minutes: 20);
 
   final Map<String, _CachedStream> _cache = {};
+  String? _visitorData;
+  DateTime? _visitorDataAt;
 
   /// Search YouTube via InnerTube (WEB client). Returns up to 12 tracks.
   Future<List<TrackItem>> search(String query) async {
@@ -98,56 +105,29 @@ class YouTubeService {
 
   /// Resolve a direct, playable audio stream URL for [videoId].
   ///
-  /// Uses the IOS InnerTube client: it needs no signature deciphering and no
-  /// PoToken, and prefers m4a (audio/mp4) for maximum player compatibility.
+  /// Uses the VISIONOS InnerTube client: no signature deciphering, no PoToken,
+  /// and its stream URLs accept open-ended byte ranges (required by the
+  /// Windows Media Foundation player). Prefers m4a (audio/mp4).
   Future<String> resolveAudioUrl(String videoId) async {
     final cached = _cache[videoId];
     if (cached != null && cached.expiresAt.isAfter(DateTime.now())) {
       return cached.url;
     }
 
-    final body = jsonEncode({
-      'context': {
-        'client': {
-          'clientName': 'IOS',
-          'clientVersion': '20.10.4',
-          'deviceMake': 'Apple',
-          'deviceModel': 'iPhone16,2',
-          'userAgent': _iosUa,
-          'hl': 'en',
-          'platform': 'MOBILE',
-          'osName': 'IOS',
-          'osVersion': '18.1.0.22B83',
-          'timeZone': 'UTC',
-          'gl': 'US',
-          'utcOffsetMinutes': 0,
-        },
-      },
-      'videoId': videoId,
-      'contentCheckOk': true,
-      'racyCheckOk': true,
-    });
+    var visitorData = _freshVisitorData();
+    visitorData ??= await _fetchVisitorData(videoId);
 
-    final res = await http
-        .post(
-          Uri.parse(_playerEndpoint),
-          headers: {
-            'Content-Type': 'application/json',
-            'User-Agent': _iosUa,
-            'X-Youtube-Client-Name': '5',
-            'X-Youtube-Client-Version': '20.10.4',
-          },
-          body: body,
-        )
-        .timeout(_timeout);
-    if (res.statusCode != 200) {
-      throw Exception('YouTube player returned HTTP ${res.statusCode}');
+    var data = await _playerRequest(videoId, visitorData);
+    if (_playabilityStatus(data) != 'OK') {
+      // The cached identity may have gone stale — mint a new one and retry.
+      visitorData = await _fetchVisitorData(videoId);
+      data = await _playerRequest(videoId, visitorData);
     }
 
-    final data = jsonDecode(res.body) as Map<String, dynamic>;
-    final playability = data['playabilityStatus'] as Map<String, dynamic>?;
-    if (playability?['status'] != 'OK') {
-      final reason = playability?['reason'] as String?;
+    if (_playabilityStatus(data) != 'OK') {
+      final reason =
+          (data['playabilityStatus'] as Map<String, dynamic>?)?['reason']
+              as String?;
       throw Exception(
         reason != null ? 'Video unavailable: $reason' : 'Video unavailable',
       );
@@ -189,8 +169,99 @@ class YouTubeService {
     return url;
   }
 
+  static String? _playabilityStatus(Map<String, dynamic> data) =>
+      (data['playabilityStatus'] as Map<String, dynamic>?)?['status']
+          as String?;
+
+  String? _freshVisitorData() {
+    final at = _visitorDataAt;
+    final vd = _visitorData;
+    if (vd == null || at == null) return null;
+    if (DateTime.now().difference(at) > _visitorTtl) return null;
+    return vd;
+  }
+
+  /// Mint a visitor identity by loading the watch page — the same thing a
+  /// browser does before calling InnerTube. Returns null on failure, in which
+  /// case the player request is sent without one.
+  Future<String?> _fetchVisitorData(String videoId) async {
+    try {
+      final res = await http
+          .get(
+            Uri.parse('https://www.youtube.com/watch?v=$videoId'),
+            headers: {
+              'User-Agent': _browserUa,
+              'Accept-Language': 'en-US,en;q=0.9',
+            },
+          )
+          .timeout(_timeout);
+      if (res.statusCode != 200) return null;
+      final match =
+          RegExp(r'"VISITOR_DATA"\s*:\s*"([^"]+)"').firstMatch(res.body) ??
+              RegExp(r'"visitorData"\s*:\s*"([^"]+)"').firstMatch(res.body);
+      final vd = match?.group(1);
+      if (vd == null || vd.isEmpty) return null;
+      _visitorData = vd;
+      _visitorDataAt = DateTime.now();
+      return vd;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Map<String, dynamic>> _playerRequest(
+    String videoId,
+    String? visitorData,
+  ) async {
+    final client = <String, dynamic>{
+      'clientName': 'VISIONOS',
+      'clientVersion': '1.02',
+      'deviceMake': 'Apple',
+      'deviceModel': 'RealityDevice17,1',
+      'userAgent': _visionosUa,
+      'osName': 'visionOS',
+      'osVersion': '26.5.23O471',
+      'hl': 'en',
+      'gl': 'US',
+    };
+    if (visitorData != null && visitorData.isNotEmpty) {
+      client['visitorData'] = visitorData;
+    }
+
+    final body = jsonEncode({
+      'context': {'client': client},
+      'videoId': videoId,
+      'playbackContext': {
+        'contentPlaybackContext': {'html5Preference': 'HTML5_PREF_WANTS'},
+      },
+      'contentCheckOk': true,
+      'racyCheckOk': true,
+    });
+
+    final res = await http
+        .post(
+          Uri.parse(_playerEndpoint),
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': _visionosUa,
+            'X-Youtube-Client-Name': '101',
+            'X-Youtube-Client-Version': '1.02',
+            'Origin': 'https://www.youtube.com',
+            'Referer': 'https://www.youtube.com/watch?v=$videoId',
+          },
+          body: body,
+        )
+        .timeout(_timeout);
+    if (res.statusCode != 200) {
+      throw Exception('YouTube player returned HTTP ${res.statusCode}');
+    }
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
   void dispose() {
     _cache.clear();
+    _visitorData = null;
+    _visitorDataAt = null;
   }
 
   // --- InnerTube response parsing ---

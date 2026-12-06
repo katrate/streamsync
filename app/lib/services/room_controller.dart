@@ -144,6 +144,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<bool> createRoom(String name, {bool useCloud = true, String? pin}) async {
     await setDisplayName(name);
+    _clearSearch();
     _errorMessage = null;
     _pinPromptNeeded = false;
     _pinError = null;
@@ -194,6 +195,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<bool> joinRoom(String codeOrIp, String name, {String? pin}) async {
     await setDisplayName(name);
+    _clearSearch();
     _errorMessage = null;
     _pinPromptNeeded = false;
     _pinError = null;
@@ -475,6 +477,14 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  // Search results belong to a single room session; drop them whenever the
+  // room changes so a recreated room never shows the previous room's tracks.
+  void _clearSearch() {
+    _searchResults = [];
+    _isSearching = false;
+    _searchError = null;
+  }
+
   // --- User Actions ---
   Future<void> search(String query) async {
     final q = query.trim();
@@ -597,6 +607,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     _roomState = null;
     _loadedTrackId = null;
     _isConnected = false;
+    _clearSearch();
     await audioHandler.clearTrack();
     if (_isHost) {
       await hostServer.stop();
