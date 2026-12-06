@@ -37,6 +37,8 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   Timer? _reconnectTimer;
   Timer? _pingTimer;
   Timer? _driftTimer;
+  final List<Timer> _syncBurst = [];
+  bool _rateNudged = false;
   int _reconnectAttempts = 0;
 
   bool _isConnected = false;
@@ -144,7 +146,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<bool> createRoom(String name, {bool useCloud = true, String? pin}) async {
     await setDisplayName(name);
-    _clearSearch();
+    _resetRoomSession();
     _errorMessage = null;
     _pinPromptNeeded = false;
     _pinError = null;
@@ -195,7 +197,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<bool> joinRoom(String codeOrIp, String name, {String? pin}) async {
     await setDisplayName(name);
-    _clearSearch();
+    _resetRoomSession();
     _errorMessage = null;
     _pinPromptNeeded = false;
     _pinError = null;
@@ -317,24 +319,67 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
 
   void _startTimers() {
     _pingTimer?.cancel();
-    _pingTimer = Timer.periodic(const Duration(seconds: 25), (_) {
-      if (_isConnected) {
-        _send({'type': 'ping', 'clientTime': DateTime.now().millisecondsSinceEpoch});
-      }
-    });
+    _pingTimer = Timer.periodic(const Duration(seconds: 10), (_) => _sendPing());
+
+    // The `serverTime` shipped in `joined`/`room_state` is stamped before the
+    // message leaves the server, so it is biased by the whole one-way delay.
+    // Burst a few pings straight away so a joiner's clock offset is accurate
+    // before its first position correction instead of 25 seconds later.
+    _syncBurst.clear();
+    for (final ms in const [400, 1200, 2500]) {
+      _syncBurst.add(Timer(Duration(milliseconds: ms), _sendPing));
+    }
 
     _driftTimer?.cancel();
-    _driftTimer = Timer.periodic(const Duration(seconds: 2), (_) {
-      final state = _roomState;
-      if (state == null || !state.isPlaying || state.currentTrack == null || _isLoadingAudio) {
-        return;
+    _driftTimer = Timer.periodic(const Duration(seconds: 1), (_) => _correctDrift());
+  }
+
+  void _sendPing() {
+    if (!_isConnected) return;
+    _send({'type': 'ping', 'clientTime': DateTime.now().millisecondsSinceEpoch});
+  }
+
+  /// Converge on the room's position without audible jumps: sub-second drift
+  /// is closed with a barely-perceptible rate change, and only a genuinely
+  /// lost player gets a hard seek.
+  void _correctDrift() {
+    final state = _roomState;
+    if (state == null ||
+        !state.isPlaying ||
+        state.currentTrack == null ||
+        _isLoadingAudio) {
+      return;
+    }
+    if (!audioHandler.player.playing) {
+      unawaited(audioHandler.ensurePlaying());
+      return;
+    }
+
+    final expected = _expectedPositionSec(state);
+    final current = audioHandler.player.position.inMilliseconds / 1000.0;
+    final drift = expected - current; // positive => we are behind the room
+
+    if (drift.abs() < 0.25) {
+      if (_rateNudged) {
+        _rateNudged = false;
+        unawaited(audioHandler.setRate(1.0));
       }
-      final expected = _expectedPositionSec(state);
-      final current = audioHandler.player.position.inMilliseconds / 1000.0;
-      if ((expected - current).abs() > 1.2) {
-        audioHandler.localSeek(Duration(milliseconds: (expected * 1000).round()));
+      return;
+    }
+
+    if (drift.abs() > 1.5) {
+      if (_rateNudged) {
+        _rateNudged = false;
+        unawaited(audioHandler.setRate(1.0));
       }
-    });
+      unawaited(
+        audioHandler.localSeek(Duration(milliseconds: (expected * 1000).round())),
+      );
+      return;
+    }
+
+    _rateNudged = true;
+    unawaited(audioHandler.setRate(1.0 + (drift * 0.08).clamp(-0.06, 0.06)));
   }
 
   void _send(Map<String, dynamic> payload) {
@@ -436,6 +481,8 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     if (_loadedTrackId != track.id) {
       _loadedTrackId = track.id;
       _isLoadingAudio = true;
+      _rateNudged = false;
+      unawaited(audioHandler.setRate(1.0));
       notifyListeners();
 
       try {
@@ -452,6 +499,16 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
           url,
           startPos: Duration(milliseconds: (livePos * 1000).round()),
         );
+        // Opening the stream took time, so `livePos` is stale by now. Re-align
+        // while the audio is still inaudible — otherwise the drift ticker
+        // jerks the joiner a moment after they start hearing the track.
+        final afterOpen = _expectedPositionSec(_roomState ?? state);
+        final actual = audioHandler.player.position.inMilliseconds / 1000.0;
+        if ((afterOpen - actual).abs() > 0.15) {
+          await audioHandler.localSeek(
+            Duration(milliseconds: (afterOpen * 1000).round()),
+          );
+        }
         _isLoadingAudio = false;
         notifyListeners();
 
@@ -477,12 +534,16 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  // Search results belong to a single room session; drop them whenever the
-  // room changes so a recreated room never shows the previous room's tracks.
-  void _clearSearch() {
+  // Everything below is scoped to a single room session: drop it whenever the
+  // room changes so a recreated room never shows the previous room's tracks,
+  // and so the new room's track always gets loaded instead of being assumed
+  // to already be on screen.
+  void _resetRoomSession() {
     _searchResults = [];
     _isSearching = false;
     _searchError = null;
+    _loadedTrackId = null;
+    _rateNudged = false;
   }
 
   // --- User Actions ---
@@ -598,6 +659,14 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     _reconnectTimer?.cancel();
     _pingTimer?.cancel();
     _driftTimer?.cancel();
+    for (final t in _syncBurst) {
+      t.cancel();
+    }
+    _syncBurst.clear();
+    if (_rateNudged) {
+      _rateNudged = false;
+      unawaited(audioHandler.setRate(1.0));
+    }
     await _wsSub?.cancel();
     await _channel?.sink.close();
     _channel = null;
@@ -607,7 +676,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     _roomState = null;
     _loadedTrackId = null;
     _isConnected = false;
-    _clearSearch();
+    _resetRoomSession();
     await audioHandler.clearTrack();
     if (_isHost) {
       await hostServer.stop();
@@ -622,6 +691,10 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     _reconnectTimer?.cancel();
     _pingTimer?.cancel();
     _driftTimer?.cancel();
+    for (final t in _syncBurst) {
+      t.cancel();
+    }
+    _syncBurst.clear();
     _wsSub?.cancel();
     _channel?.sink.close();
     hostServer.stop();

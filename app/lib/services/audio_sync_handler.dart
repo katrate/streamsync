@@ -104,4 +104,16 @@ class AudioSyncHandler extends BaseAudioHandler with SeekHandler {
   Future<void> localPlay() => player.play();
   Future<void> localPause() => player.pause();
   Future<void> localSeek(Duration pos) => player.seek(pos);
+
+  /// Resume only when there is genuinely something to play — never restart a
+  /// track that has already run to completion.
+  Future<void> ensurePlaying() async {
+    final state = player.processingState;
+    if (state == ProcessingState.ready || state == ProcessingState.buffering) {
+      await player.play();
+    }
+  }
+
+  /// Nudge the playback rate to creep back into sync without an audible seek.
+  Future<void> setRate(double rate) => player.setSpeed(rate);
 }

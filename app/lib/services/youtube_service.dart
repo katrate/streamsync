@@ -17,7 +17,9 @@ class _CachedStream {
 /// *not* subject to the GVS proof-of-origin byte-range restriction — the IOS
 /// client's URLs only serve the first ~70s of media, which makes Windows
 /// (Media Foundation) stall at 0:00. VISIONOS needs a `visitorData` identity
-/// minted from the watch page or YouTube answers with a bot check.
+/// to pass the bot check; one is normally carried by the search response we
+/// already make, or echoed back by the player response itself, with a page
+/// load used only as a last resort.
 ///
 /// The request goes out from the user's own IP, so YouTube serves it normally.
 class YouTubeService {
@@ -78,6 +80,10 @@ class YouTubeService {
     }
 
     final data = jsonDecode(res.body) as Map<String, dynamic>;
+    _rememberVisitorData(
+      (data['responseContext'] as Map<String, dynamic>?)?['visitorData']
+          as String?,
+    );
     final renderers = <Map<String, dynamic>>[];
     _collectVideoRenderers(data, renderers);
 
@@ -114,14 +120,28 @@ class YouTubeService {
       return cached.url;
     }
 
+    // Fast path: reuse an identity we already hold (carried by the search
+    // response, or echoed by an earlier player call) — a single round trip.
     var visitorData = _freshVisitorData();
-    visitorData ??= await _fetchVisitorData(videoId);
-
     var data = await _playerRequest(videoId, visitorData);
-    if (_playabilityStatus(data) != 'OK') {
-      // The cached identity may have gone stale — mint a new one and retry.
-      visitorData = await _fetchVisitorData(videoId);
+
+    // A rejected response still hands back a usable visitorData, so retry with
+    // that instead of downloading a whole page to mint one.
+    final minted = _freshVisitorData();
+    if (_playabilityStatus(data) != 'OK' &&
+        minted != null &&
+        minted != visitorData) {
+      visitorData = minted;
       data = await _playerRequest(videoId, visitorData);
+    }
+
+    // Last resort: load a real page to mint an identity.
+    if (_playabilityStatus(data) != 'OK') {
+      final pageIdentity = await _fetchVisitorData();
+      if (pageIdentity != null) {
+        visitorData = pageIdentity;
+        data = await _playerRequest(videoId, visitorData);
+      }
     }
 
     if (_playabilityStatus(data) != 'OK') {
@@ -181,14 +201,20 @@ class YouTubeService {
     return vd;
   }
 
-  /// Mint a visitor identity by loading the watch page — the same thing a
-  /// browser does before calling InnerTube. Returns null on failure, in which
-  /// case the player request is sent without one.
-  Future<String?> _fetchVisitorData(String videoId) async {
+  void _rememberVisitorData(String? vd) {
+    if (vd == null || vd.isEmpty) return;
+    _visitorData = vd;
+    _visitorDataAt = DateTime.now();
+  }
+
+  /// Mint a visitor identity by loading a real page — the same thing a browser
+  /// does before calling InnerTube. Returns null on failure, in which case the
+  /// player request is sent without one.
+  Future<String?> _fetchVisitorData() async {
     try {
       final res = await http
           .get(
-            Uri.parse('https://www.youtube.com/watch?v=$videoId'),
+            Uri.parse('https://www.youtube.com/'),
             headers: {
               'User-Agent': _browserUa,
               'Accept-Language': 'en-US,en;q=0.9',
@@ -201,8 +227,7 @@ class YouTubeService {
               RegExp(r'"visitorData"\s*:\s*"([^"]+)"').firstMatch(res.body);
       final vd = match?.group(1);
       if (vd == null || vd.isEmpty) return null;
-      _visitorData = vd;
-      _visitorDataAt = DateTime.now();
+      _rememberVisitorData(vd);
       return vd;
     } catch (_) {
       return null;
@@ -255,7 +280,14 @@ class YouTubeService {
     if (res.statusCode != 200) {
       throw Exception('YouTube player returned HTTP ${res.statusCode}');
     }
-    return jsonDecode(res.body) as Map<String, dynamic>;
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    // Keep the identity the player just validated; it saves a watch-page
+    // fetch (~900ms) the next time a track is resolved.
+    _rememberVisitorData(
+      (data['responseContext'] as Map<String, dynamic>?)?['visitorData']
+          as String?,
+    );
+    return data;
   }
 
   void dispose() {
