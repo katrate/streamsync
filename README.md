@@ -16,15 +16,6 @@ One person queues and plays; everyone else listens in lockstep. Built on `yt-dlp
 - `yt-dlp` for resolving and streaming audio from supported sources.
 - Browser client connects over WebSocket and plays audio locally.
 
-## Get started
-
-```bash
-npm install
-npm start
-```
-
-Point your browser at the printed URL. Share that URL with the people you want in the room.
-
 ## How it works (short)
 
 1. Client connects to the server over WebSocket.
