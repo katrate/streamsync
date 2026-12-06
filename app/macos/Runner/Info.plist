@@ -28,5 +28,17 @@
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<!-- streamsync://join?code=... (app_links). -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>streamsync</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>streamsync</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

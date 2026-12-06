@@ -78,8 +78,13 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   String? get pinError => _pinError;
   bool get isHost => _isHost || (_roomState?.hostClientId == (_selfPublicId ?? _clientId));
   bool get canControlPlayback => !(_roomState?.hostOnlyControls ?? false) || isHost;
+  /// Always an https link, even for local rooms: scanning it opens the
+  /// landing page, which hands the code to the installed app (or offers the
+  /// download when it is missing).
   String get inviteUrl =>
-      _isServerRoom && _activeCode != null ? 'https://$cloudHost/?room=$_activeCode' : (_activeCode ?? '');
+      _activeCode == null || _activeCode!.isEmpty
+      ? ''
+      : 'https://$cloudHost/?room=$_activeCode';
   bool get isConnected => _isConnected;
   bool get isLoadingAudio => _isLoadingAudio;
   RoomState? get roomState => _roomState;

@@ -22,13 +22,22 @@ jobs:
         run: |
           flutter pub get
           flutter build windows --release
-      - name: Package Windows ZIP
+
+      - name: Build installer (Inno Setup)
         shell: pwsh
-        run: Compress-Archive -Path app/build/windows/x64/runner/Release/* -DestinationPath StreamSync-Windows.zip
-      - uses: actions/upload-artifact@v4
+        run: |
+          choco install innosetup -y --no-progress | Out-Null
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { Write-Error "ISCC.exe not found"; exit 1 }
+          & $iscc app\windows_installer\StreamSync.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
         with:
           name: StreamSync-Windows
-          path: StreamSync-Windows.zip
+          path: StreamSync-Windows-Setup.exe
+          if-no-files-found: error
 
   android-apk:
     runs-on: windows-latest
@@ -56,6 +65,7 @@ jobs:
         with:
           name: StreamSync-Android
           path: StreamSync-Android.apk
+          if-no-files-found: error
 
   ios-ipa:
     runs-on: macos-latest
@@ -77,6 +87,7 @@ jobs:
         with:
           name: StreamSync-iOS
           path: StreamSync-iOS.ipa
+          if-no-files-found: error
 
   macos-app:
     runs-on: macos-latest
@@ -85,17 +96,22 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-      - name: Build macOS App
+      - name: Build macOS app and DMG
         working-directory: app
         run: |
           flutter pub get
           flutter build macos --release
-          cd build/macos/Build/Products/Release
-          zip -r "${{ github.workspace }}/StreamSync-macOS.zip" .
-      - uses: actions/upload-artifact@v4
+          app_path=$(ls -d build/macos/Build/Products/Release/*.app | head -n 1)
+          if [ -z "$app_path" ]; then echo "No .app produced"; exit 1; fi
+          mkdir -p "${RUNNER_TEMP}/dmgroot"
+          cp -R "$app_path" "${RUNNER_TEMP}/dmgroot/"
+          hdiutil create -volname StreamSync -srcfolder "${RUNNER_TEMP}/dmgroot" -ov -format UDZO "${GITHUB_WORKSPACE}/StreamSync-macOS.dmg"
+      - name: Upload macOS DMG
+        uses: actions/upload-artifact@v4
         with:
           name: StreamSync-macOS
-          path: StreamSync-macOS.zip
+          path: StreamSync-macOS.dmg
+          if-no-files-found: error
 
   release:
     needs: [windows-exe, android-apk, ios-ipa, macos-app]
@@ -111,7 +127,7 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            release-assets/StreamSync-Windows.zip
+            release-assets/StreamSync-Windows-Setup.exe
             release-assets/StreamSync-Android.apk
             release-assets/StreamSync-iOS.ipa
-            release-assets/StreamSync-macOS.zip
+            release-assets/StreamSync-macOS.dmg

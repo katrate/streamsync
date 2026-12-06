@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:app_links/app_links.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 import 'screens/lobby_screen.dart';
@@ -20,8 +23,41 @@ Future<void> main() async {
 
   final controller = RoomController(audioHandler: audioHandler);
   await controller.init();
+  _bindDeepLinks(controller);
 
   runApp(StreamSyncApp(controller: controller));
+}
+
+/// Handles `streamsync://join?code=<room>` — the invite QR and link open the
+/// website's landing page, which hands the code to the app (or offers the
+/// download when the app is not installed yet).
+void _bindDeepLinks(RoomController controller) {
+  final links = AppLinks();
+  String? lastCode;
+  var lastHandledAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  Future<void> handle(Uri? uri) async {
+    if (uri == null || uri.scheme != 'streamsync') return;
+    final code = (uri.queryParameters['code'] ?? '').trim();
+    if (code.isEmpty) return;
+    // The stream and getInitialLink() can both report the cold-start link.
+    final now = DateTime.now();
+    if (code == lastCode && now.difference(lastHandledAt) < const Duration(seconds: 5)) {
+      return;
+    }
+    lastCode = code;
+    lastHandledAt = now;
+    try {
+      if (controller.isInRoom) {
+        if (controller.activeCode == code) return;
+        await controller.leaveRoom();
+      }
+      await controller.joinRoom(code, controller.displayName);
+    } catch (_) {}
+  }
+
+  links.uriLinkStream.listen(handle, onError: (_) {});
+  links.getInitialLink().then(handle, onError: (_) {});
 }
 
 class StreamSyncApp extends StatelessWidget {

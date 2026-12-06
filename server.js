@@ -106,8 +106,9 @@ function sanitizeTrack(raw) {
     thumbnailUrl: thumbnail,
   };
 }
-const flutterWebDir = path.join(__dirname, 'app', 'build', 'web');
-const staticDir = fs.existsSync(flutterWebDir) ? flutterWebDir : path.join(__dirname, 'public');
+// The website frontend is gone: everything the browser gets is the landing
+// page that opens the installed app (or downloads the latest release).
+const staticDir = path.join(__dirname, 'public');
 app.use(
   express.static(staticDir, {
     etag: false,

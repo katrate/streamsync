@@ -29,9 +29,25 @@ jobs:
       - name: Build Windows release
         run: flutter build windows --release
 
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress | Out-Null
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { Write-Error "ISCC.exe not found"; exit 1 }
+          & $iscc windows_installer\StreamSync.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Upload EXE artifact
         uses: actions/upload-artifact@v4
         with:
           name: streamsync-windows-exe
           path: app/build/windows/x64/runner/Release/
+          if-no-files-found: error
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: streamsync-windows-setup
+          path: StreamSync-Windows-Setup.exe
           if-no-files-found: error
