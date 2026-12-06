@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:streamsync_app/services/lyrics_service.dart';
 import 'package:streamsync_app/services/room_code_codec.dart';
 import 'package:streamsync_app/services/update_service.dart';
 
@@ -22,5 +23,14 @@ void main() {
     expect(UpdateService.isNewerVersion('v1.2.1', '1.2'), isTrue);
     expect(UpdateService.isNewerVersion('v1.2', '1.2'), isFalse);
     expect(UpdateService.isNewerVersion('v1.1', '1.2'), isFalse);
+  });
+
+  test('LyricsService parses LRC timestamps cleanly', () {
+    final lines = LyricsService.parseLrc('[00:12.50] Hello world\n[01:05.00] Second line\n');
+    expect(lines.length, 2);
+    expect(lines[0].time, const Duration(seconds: 12, milliseconds: 500));
+    expect(lines[0].text, 'Hello world');
+    expect(lines[1].time, const Duration(minutes: 1, seconds: 5));
+    expect(lines[1].text, 'Second line');
   });
 }

@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../models/track.dart';
+import '../services/lyrics_service.dart';
 import '../services/room_controller.dart';
+import 'now_playing_sheet.dart';
 
 class RoomScreen extends StatefulWidget {
   final RoomController controller;
@@ -16,6 +18,7 @@ class RoomScreen extends StatefulWidget {
 class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateMixin {
   late final TabController _tabController;
   final TextEditingController _searchController = TextEditingController();
+  final LyricsService _lyricsService = LyricsService();
   double? _dragSeekSec;
   String? _toastText;
   Timer? _toastTimer;
@@ -149,7 +152,7 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
 
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: const Color(0xFF131722),
+        backgroundColor: const Color(0xFF000000),
         elevation: 0,
         titleSpacing: 12,
         title: Row(
@@ -169,9 +172,9 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF1B2131),
+                  color: const Color(0xFF141414),
                   borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+                  border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -209,8 +212,8 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
                     : Icons.lock_open_rounded,
                 size: 19,
                 color: (state?.hostOnlyControls ?? false)
-                    ? const Color(0xFF6366F1)
-                    : const Color(0xFF94A0B8),
+                    ? Colors.white
+                    : const Color(0xFF737373),
               ),
             )
           else if (state?.hostOnlyControls ?? false)
@@ -242,7 +245,9 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
             ? null
             : TabBar(
                 controller: _tabController,
-                indicatorColor: const Color(0xFF6366F1),
+                indicatorColor: Colors.white,
+                labelColor: Colors.white,
+                unselectedLabelColor: const Color(0xFF737373),
                 tabs: [
                   const Tab(text: 'Search'),
                   Tab(text: queue.isEmpty ? 'Queue' : 'Queue (${queue.length})'),
@@ -351,7 +356,7 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
                     ? const SizedBox(
                         width: 18,
                         height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
                       )
                     : const Text('Search'),
               ),
@@ -415,63 +420,69 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
         return Container(
           key: ValueKey('${track.id}_$i'),
           margin: const EdgeInsets.only(bottom: 8),
-          padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(
-            color: const Color(0xFF131722),
+            color: const Color(0xFF0D0D0D),
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.09)),
           ),
-          child: Row(
-            children: [
-              if (ctrl.canControlPlayback)
-                ReorderableDragStartListener(
-                  index: i,
-                  child: const Padding(
-                    padding: EdgeInsets.only(right: 8, left: 2),
-                    child: Icon(Icons.drag_handle_rounded, size: 20, color: Color(0xFF94A0B8)),
-                  ),
-                ),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: Image.network(
-                  track.thumbnailUrl,
-                  width: 44,
-                  height: 44,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, _, _) => Container(
-                    width: 44,
-                    height: 44,
-                    color: const Color(0xFF1B2131),
-                    child: const Icon(Icons.music_note, size: 20),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      track.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: ctrl.canControlPlayback ? () => ctrl.playFromQueue(i) : null,
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Row(
+                children: [
+                  if (ctrl.canControlPlayback)
+                    ReorderableDragStartListener(
+                      index: i,
+                      child: const Padding(
+                        padding: EdgeInsets.only(right: 8, left: 2),
+                        child: Icon(Icons.drag_handle_rounded, size: 20, color: Color(0xFF737373)),
+                      ),
                     ),
-                    Text(
-                      '${track.author} • ${track.durationText}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Color(0xFF94A0B8), fontSize: 12),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.network(
+                      track.thumbnailUrl,
+                      width: 44,
+                      height: 44,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => Container(
+                        width: 44,
+                        height: 44,
+                        color: const Color(0xFF141414),
+                        child: const Icon(Icons.music_note, size: 20, color: Color(0xFF737373)),
+                      ),
                     ),
-                  ],
-                ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          track.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                        ),
+                        Text(
+                          '${track.author} • ${track.durationText}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Color(0xFFA3A3A3), fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (ctrl.canControlPlayback)
+                    IconButton(
+                      onPressed: () => ctrl.removeFromQueue(i),
+                      icon: const Icon(Icons.close_rounded, size: 18, color: Color(0xFF737373)),
+                    ),
+                ],
               ),
-              if (ctrl.canControlPlayback)
-                IconButton(
-                  onPressed: () => ctrl.removeFromQueue(i),
-                  icon: const Icon(Icons.close_rounded, size: 18, color: Color(0xFF94A0B8)),
-                ),
-            ],
+            ),
           ),
         );
       },
@@ -523,14 +534,26 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
     );
   }
 
+  void _openNowPlaying(RoomController ctrl) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.black,
+      builder: (_) => NowPlayingSheet(
+        controller: ctrl,
+        lyricsService: _lyricsService,
+      ),
+    );
+  }
+
   Widget _buildPlayerBar(RoomController ctrl, RoomState? state) {
     final track = state?.currentTrack;
     final player = ctrl.audioHandler.player;
 
     return Container(
       decoration: BoxDecoration(
-        color: const Color(0xFF131722),
-        border: Border(top: BorderSide(color: Colors.white.withValues(alpha: 0.08))),
+        color: const Color(0xFF0A0A0A),
+        border: Border(top: BorderSide(color: Colors.white.withValues(alpha: 0.1))),
       ),
       child: SafeArea(
         top: false,
@@ -573,40 +596,50 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
                   ),
                   Row(
                     children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(10),
-                        child: track != null && track.thumbnailUrl.isNotEmpty
-                            ? Image.network(
-                                track.thumbnailUrl,
-                                width: 46,
-                                height: 46,
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, _, _) => _placeholderArt(),
-                              )
-                            : _placeholderArt(),
-                      ),
-                      const SizedBox(width: 10),
                       Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              track?.title ?? 'Nothing playing',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
-                            ),
-                            Text(
-                              (ctrl.isLoadingAudio && !player.playing)
-                                  ? 'Loading stream...'
-                                  : (track != null
-                                      ? '${_formatDuration(pos)} / ${_formatDuration(dur)} • ${track.author}'
-                                      : 'Search a song to start'),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: Color(0xFF94A0B8), fontSize: 12),
-                            ),
-                          ],
+                        child: InkWell(
+                          onTap: track == null ? null : () => _openNowPlaying(ctrl),
+                          borderRadius: BorderRadius.circular(10),
+                          child: Row(
+                            children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(10),
+                                child: track != null && track.thumbnailUrl.isNotEmpty
+                                    ? Image.network(
+                                        track.thumbnailUrl,
+                                        width: 46,
+                                        height: 46,
+                                        fit: BoxFit.cover,
+                                        errorBuilder: (_, _, _) => _placeholderArt(),
+                                      )
+                                    : _placeholderArt(),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      track?.title ?? 'Nothing playing',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                                    ),
+                                    Text(
+                                      (ctrl.isLoadingAudio && !player.playing)
+                                          ? 'Loading stream...'
+                                          : (track != null
+                                              ? '${_formatDuration(pos)} / ${_formatDuration(dur)} • ${track.author}'
+                                              : 'Search a song to start'),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(color: Color(0xFFA3A3A3), fontSize: 12),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                       IconButton(
@@ -616,8 +649,8 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
                           Icons.all_inclusive_rounded,
                           size: 19,
                           color: (state?.autoplay ?? false)
-                              ? const Color(0xFF6366F1)
-                              : const Color(0xFF94A0B8),
+                              ? Colors.white
+                              : const Color(0xFF737373),
                         ),
                       ),
                       IconButton(
@@ -629,8 +662,8 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
                               : Icons.repeat_rounded,
                           size: 19,
                           color: (state?.loopMode ?? 'off') != 'off'
-                              ? const Color(0xFF6366F1)
-                              : const Color(0xFF94A0B8),
+                              ? Colors.white
+                              : const Color(0xFF737373),
                         ),
                       ),
                       IconButton(
@@ -641,8 +674,8 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
                       const SizedBox(width: 2),
                       Material(
                         color: (track == null || !ctrl.canControlPlayback)
-                            ? const Color(0xFF1B2131)
-                            : const Color(0xFF6366F1),
+                            ? const Color(0xFF1C1C1C)
+                            : Colors.white,
                         shape: const CircleBorder(),
                         child: InkWell(
                           customBorder: const CircleBorder(),
@@ -655,14 +688,16 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
                                     padding: EdgeInsets.all(12),
                                     child: CircularProgressIndicator(
                                       strokeWidth: 2,
-                                      color: Colors.white,
+                                      color: Colors.black,
                                     ),
                                   )
                                 : Icon(
                                     (player.playing || (state?.isPlaying ?? false))
                                         ? Icons.pause_rounded
                                         : Icons.play_arrow_rounded,
-                                    color: Colors.white,
+                                    color: (track == null || !ctrl.canControlPlayback)
+                                        ? const Color(0xFF737373)
+                                        : Colors.black,
                                   ),
                           ),
                         ),
@@ -711,9 +746,9 @@ class _TrackCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
-        color: const Color(0xFF131722),
+        color: const Color(0xFF0D0D0D),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.09)),
       ),
       child: Row(
         children: [

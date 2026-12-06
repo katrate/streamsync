@@ -660,6 +660,7 @@ class HostServer {
             !isHost &&
             const {
               'play_track',
+              'play_from_queue',
               'remove_from_queue',
               'reorder_queue',
               'play',
@@ -740,6 +741,14 @@ class HostServer {
                 _readyClients != null) {
               _readyClients!.add(boundClientId!);
               _checkSyncBarrier();
+            }
+            break;
+          case 'play_from_queue':
+            final idx = (msg['index'] as num?)?.toInt() ?? -1;
+            if (idx >= 0 && idx < _queue.length) {
+              final track = _queue[idx];
+              _queue.removeRange(0, idx + 1);
+              _startTrackWithSyncBarrier(track, '$actor jumped to "${track.title}"');
             }
             break;
           case 'remove_from_queue':

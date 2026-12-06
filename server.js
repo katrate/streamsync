@@ -1025,6 +1025,7 @@ wss.on('connection', (ws, req) => {
       hostLockedOut &&
       [
         'play_track',
+        'play_from_queue',
         'remove_from_queue',
         'reorder_queue',
         'play',
@@ -1106,6 +1107,15 @@ wss.on('connection', (ws, req) => {
         if (room.preparingTrackId && msg.trackId === room.preparingTrackId && room.readyClients) {
           room.readyClients.add(ws.clientId);
           checkSyncBarrier(room);
+        }
+        break;
+      }
+      case 'play_from_queue': {
+        const idx = Number(msg.index);
+        if (Number.isInteger(idx) && idx >= 0 && idx < room.queue.length) {
+          const track = room.queue[idx];
+          room.queue.splice(0, idx + 1);
+          startTrackWithSyncBarrier(room, track, `${actorName} jumped to "${track.title}"`);
         }
         break;
       }

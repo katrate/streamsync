@@ -811,6 +811,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void playTrack(TrackItem track) => _send({'type': 'play_track', 'track': track.toJson()});
+  void playFromQueue(int index) => _send({'type': 'play_from_queue', 'index': index});
   void addToQueue(TrackItem track) => _send({'type': 'add_to_queue', 'track': track.toJson()});
   void removeFromQueue(int index) => _send({'type': 'remove_from_queue', 'index': index});
   void reorderQueue(int oldIndex, int newIndex) => _send({

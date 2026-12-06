@@ -75,11 +75,14 @@ class _LobbyScreenState extends State<LobbyScreen> {
               });
             }
             return AlertDialog(
-              backgroundColor: const Color(0xFF131722),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+              backgroundColor: const Color(0xFF0D0D0D),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+              ),
               title: const Row(
                 children: [
-                  Icon(Icons.lock_rounded, size: 20, color: Color(0xFF6366F1)),
+                  Icon(Icons.lock_rounded, size: 20, color: Colors.white),
                   SizedBox(width: 8),
                   Text('Room PIN Required', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
                 ],
@@ -89,7 +92,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                 children: [
                   const Text(
                     'Enter the room PIN to join.',
-                    style: TextStyle(fontSize: 13, color: Color(0xFF94A0B8)),
+                    style: TextStyle(fontSize: 13, color: Color(0xFFA3A3A3)),
                   ),
                   const SizedBox(height: 12),
                   TextField(
@@ -160,13 +163,13 @@ class _LobbyScreenState extends State<LobbyScreen> {
                         margin: const EdgeInsets.only(bottom: 14),
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF6366F1).withValues(alpha: 0.16),
+                          color: const Color(0xFF121212),
                           borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: const Color(0xFF6366F1).withValues(alpha: 0.45)),
+                          border: Border.all(color: Colors.white.withValues(alpha: 0.2)),
                         ),
                         child: Row(
                           children: [
-                            const Icon(Icons.system_update_rounded, color: Color(0xFF818CF8)),
+                            const Icon(Icons.system_update_rounded, color: Colors.white),
                             const SizedBox(width: 10),
                             Expanded(
                               child: Column(
@@ -180,7 +183,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                                     info.localFilePath != null
                                         ? 'Downloaded and ready to install'
                                         : 'New release ready on GitHub',
-                                    style: const TextStyle(fontSize: 11.5, color: Color(0xFF94A0B8)),
+                                    style: const TextStyle(fontSize: 11.5, color: Color(0xFFA3A3A3)),
                                   ),
                                 ],
                               ),
@@ -201,9 +204,9 @@ class _LobbyScreenState extends State<LobbyScreen> {
                   Container(
                     padding: const EdgeInsets.all(24),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF131722),
+                      color: const Color(0xFF0D0D0D),
                       borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+                      border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
                     ),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
@@ -216,11 +219,9 @@ class _LobbyScreenState extends State<LobbyScreen> {
                               height: 48,
                               decoration: BoxDecoration(
                                 borderRadius: BorderRadius.circular(14),
-                                gradient: const LinearGradient(
-                                  colors: [Color(0xFF6366F1), Color(0xFF8B5CF6)],
-                                ),
+                                color: Colors.white,
                               ),
-                              child: const Icon(Icons.music_note_rounded, color: Colors.white, size: 26),
+                              child: const Icon(Icons.music_note_rounded, color: Colors.black, size: 26),
                             ),
                             const SizedBox(width: 14),
                             const Expanded(
@@ -323,7 +324,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                               ? const SizedBox(
                                   width: 20,
                                   height: 20,
-                                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
                                 )
                               : const Text('Create Room'),
                         ),
