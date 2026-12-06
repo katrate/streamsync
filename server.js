@@ -470,6 +470,11 @@ function sliceRoomAudio(audio, start, endInclusive) {
 }
 
 app.get('/api/room-audio/:code', (req, res) => {
+  // Generous on purpose: players issue a request per seek, but a runaway
+  // client must not be able to stream the buffer out in a tight loop.
+  if (!checkRateLimit(`roomaudio:${getClientIp(req)}`, 240, 60 * 1000)) {
+    return res.status(429).json({ error: 'Too many room audio requests.' });
+  }
   const code = String(req.params.code || '').toUpperCase();
   const room = rooms.get(code);
   const audio = room && room.audio;
