@@ -26,11 +26,13 @@ void main() {
   });
 
   test('LyricsService parses LRC timestamps cleanly', () {
-    final lines = LyricsService.parseLrc('[00:12.50] Hello world\n[01:05.00] Second line\n');
-    expect(lines.length, 2);
+    final lines = LyricsService.parseLrc('[00:12.50][01:05.00] Chorus line\n[00:45.5] Mid line\n');
+    expect(lines.length, 3);
     expect(lines[0].time, const Duration(seconds: 12, milliseconds: 500));
-    expect(lines[0].text, 'Hello world');
-    expect(lines[1].time, const Duration(minutes: 1, seconds: 5));
-    expect(lines[1].text, 'Second line');
+    expect(lines[0].text, 'Chorus line');
+    expect(lines[1].time, const Duration(seconds: 45, milliseconds: 500));
+    expect(lines[1].text, 'Mid line');
+    expect(lines[2].time, const Duration(minutes: 1, seconds: 5));
+    expect(lines[2].text, 'Chorus line');
   });
 }

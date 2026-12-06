@@ -21,7 +21,7 @@ class AppUpdateInfo {
 }
 
 class UpdateService extends ChangeNotifier {
-  static const String currentVersion = '1.6';
+  static const String currentVersion = '1.7.1';
   static const String latestApiUrl =
       'https://api.github.com/repos/katrate/streamsync/releases/latest';
 

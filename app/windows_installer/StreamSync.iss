@@ -5,7 +5,7 @@
 ; Also registers the streamsync:// protocol so invite links open the app.
 
 #define MyAppName "StreamSync"
-#define MyAppVersion "1.6.0"
+#define MyAppVersion "1.7.1"
 #define MyAppPublisher "StreamSync"
 #define MyAppExeName "StreamSync.exe"
 
@@ -13,7 +13,11 @@
 AppId={{B7E4C1D2-5A8F-4E3B-9C60-2F1A7D8E4B51}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion}
+VersionInfoVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
+CloseApplications=yes
+RestartApplications=yes
 DefaultDirName={autopf}\{#MyAppName}
 DisableProgramGroupPage=yes
 ; Install per-user so no UAC prompt appears and the streamsync:// protocol

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../models/track.dart';
 import '../services/lyrics_service.dart';
@@ -24,16 +25,25 @@ class _NowPlayingSheetState extends State<NowPlayingSheet> {
   LyricsResult? _lyrics;
   bool _loadingLyrics = false;
   final ScrollController _lyricsScroll = ScrollController();
+  final Map<int, GlobalKey> _lineKeys = {};
   int _lastActiveLine = -1;
+  int _lyricsOffsetMs = 0;
+  Timer? _lyricsTicker;
 
   @override
   void initState() {
     super.initState();
     _maybeLoadLyrics(widget.controller.roomState?.currentTrack);
+    _lyricsTicker = Timer.periodic(const Duration(milliseconds: 100), (_) {
+      if (mounted && _showLyrics && widget.controller.audioHandler.player.playing) {
+        setState(() {});
+      }
+    });
   }
 
   @override
   void dispose() {
+    _lyricsTicker?.cancel();
     _lyricsScroll.dispose();
     super.dispose();
   }
@@ -53,6 +63,8 @@ class _NowPlayingSheetState extends State<NowPlayingSheet> {
     if (_lyricsTrackId == track.id) return;
     _lyricsTrackId = track.id;
     _lastActiveLine = -1;
+    _lyricsOffsetMs = 0;
+    _lineKeys.clear();
     setState(() {
       _loadingLyrics = true;
       _lyrics = null;
@@ -90,18 +102,17 @@ class _NowPlayingSheetState extends State<NowPlayingSheet> {
   }
 
   void _scrollToActiveLine(int idx) {
-    if (idx < 0 || idx == _lastActiveLine || !_lyricsScroll.hasClients) return;
+    if (idx < 0 || idx == _lastActiveLine) return;
     _lastActiveLine = idx;
-    const approxItemHeight = 46.0;
-    final target = (idx * approxItemHeight - 120.0).clamp(
-      0.0,
-      _lyricsScroll.position.maxScrollExtent,
-    );
-    _lyricsScroll.animateTo(
-      target,
-      duration: const Duration(milliseconds: 300),
-      curve: Curves.easeOutCubic,
-    );
+    final ctx = _lineKeys[idx]?.currentContext;
+    if (ctx != null) {
+      Scrollable.ensureVisible(
+        ctx,
+        alignment: 0.42,
+        duration: const Duration(milliseconds: 320),
+        curve: Curves.easeOutCubic,
+      );
+    }
   }
 
   @override
@@ -184,16 +195,9 @@ class _NowPlayingSheetState extends State<NowPlayingSheet> {
                   ),
                   const SizedBox(height: 18),
                   Expanded(
-                    child: StreamBuilder<Duration>(
-                      stream: player.positionStream,
-                      builder: (context, snapshot) {
-                        final pos = snapshot.data ?? Duration.zero;
-                        if (_showLyrics) {
-                          return _buildLyricsView(ctrl, track, pos);
-                        }
-                        return _buildCoverView(track);
-                      },
-                    ),
+                    child: _showLyrics
+                        ? _buildLyricsView(ctrl, track, player.position)
+                        : _buildCoverView(track),
                   ),
                   const SizedBox(height: 16),
                   if (track != null) ...[
@@ -463,7 +467,8 @@ class _NowPlayingSheetState extends State<NowPlayingSheet> {
     }
 
     if (res.hasSynced) {
-      final activeIdx = _activeLyricIndex(res.synced, pos);
+      final adjustedPos = pos + Duration(milliseconds: _lyricsOffsetMs);
+      final activeIdx = _activeLyricIndex(res.synced, adjustedPos);
       WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToActiveLine(activeIdx));
 
       return Container(
@@ -472,35 +477,91 @@ class _NowPlayingSheetState extends State<NowPlayingSheet> {
           borderRadius: BorderRadius.circular(18),
           border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
         ),
-        child: ListView.builder(
-          controller: _lyricsScroll,
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 22),
-          itemCount: res.synced.length,
-          itemBuilder: (_, i) {
-            final line = res.synced[i];
-            final isActive = i == activeIdx;
-            return InkWell(
-              onTap: ctrl.canControlPlayback
-                  ? () => ctrl.seekTo(line.time.inMilliseconds / 1000.0)
-                  : null,
-              borderRadius: BorderRadius.circular(8),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
-                child: AnimatedDefaultTextStyle(
-                  duration: const Duration(milliseconds: 180),
-                  style: TextStyle(
-                    fontSize: isActive ? 20 : 16,
-                    fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,
-                    height: 1.35,
-                    color: isActive
-                        ? Colors.white
-                        : Colors.white.withValues(alpha: i < activeIdx ? 0.35 : 0.52),
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 8, 8, 2),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    _lyricsOffsetMs == 0
+                        ? 'Synced Lyrics'
+                        : 'Offset: ${_lyricsOffsetMs > 0 ? '+' : ''}${(_lyricsOffsetMs / 1000).toStringAsFixed(1)}s',
+                    style: TextStyle(fontSize: 11.5, color: Colors.white.withValues(alpha: 0.5)),
                   ),
-                  child: Text(line.text),
-                ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TextButton(
+                        onPressed: () => setState(() => _lyricsOffsetMs -= 500),
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(0, 28),
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          foregroundColor: Colors.white.withValues(alpha: 0.75),
+                        ),
+                        child: const Text('-0.5s', style: TextStyle(fontSize: 11.5)),
+                      ),
+                      TextButton(
+                        onPressed: () => setState(() => _lyricsOffsetMs += 500),
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(0, 28),
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          foregroundColor: Colors.white.withValues(alpha: 0.75),
+                        ),
+                        child: const Text('+0.5s', style: TextStyle(fontSize: 11.5)),
+                      ),
+                    ],
+                  ),
+                ],
               ),
-            );
-          },
+            ),
+            Expanded(
+              child: ListView.builder(
+                controller: _lyricsScroll,
+                padding: const EdgeInsets.fromLTRB(18, 10, 18, 28),
+                itemCount: res.synced.length,
+                itemBuilder: (_, i) {
+                  final line = res.synced[i];
+                  final isActive = i == activeIdx;
+                  final key = _lineKeys.putIfAbsent(i, () => GlobalKey());
+                  return InkWell(
+                    key: key,
+                    onTap: ctrl.canControlPlayback
+                        ? () => ctrl.seekTo(
+                              ((line.time.inMilliseconds - _lyricsOffsetMs).clamp(0, 86400000)) /
+                                  1000.0,
+                            )
+                        : null,
+                    borderRadius: BorderRadius.circular(8),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+                      child: AnimatedDefaultTextStyle(
+                        duration: const Duration(milliseconds: 160),
+                        style: TextStyle(
+                          fontSize: isActive ? 21 : 16,
+                          fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,
+                          height: 1.35,
+                          color: isActive
+                              ? Colors.white
+                              : Colors.white.withValues(alpha: i < activeIdx ? 0.30 : 0.48),
+                          shadows: isActive
+                              ? [
+                                  Shadow(
+                                    color: Colors.white.withValues(alpha: 0.7),
+                                    blurRadius: 16,
+                                  ),
+                                ]
+                              : null,
+                        ),
+                        child: Text(line.text),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
         ),
       );
     }

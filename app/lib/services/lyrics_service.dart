@@ -52,17 +52,23 @@ class LyricsService {
 
   static List<LyricLine> parseLrc(String lrc) {
     final lines = <LyricLine>[];
-    final pattern = RegExp(r'^\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]\s*(.*)$');
+    final tagPattern = RegExp(r'\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]');
     for (final rawLine in lrc.split('\n')) {
-      final m = pattern.firstMatch(rawLine.trim());
-      if (m == null) continue;
-      final mins = int.tryParse(m.group(1) ?? '0') ?? 0;
-      final secs = int.tryParse(m.group(2) ?? '0') ?? 0;
-      final fracStr = (m.group(3) ?? '0').padRight(3, '0').substring(0, 3);
-      final ms = int.tryParse(fracStr) ?? 0;
-      final text = (m.group(4) ?? '').trim();
+      final matches = tagPattern.allMatches(rawLine).toList();
+      if (matches.isEmpty) continue;
+      final text = rawLine.replaceAll(tagPattern, '').trim();
       if (text.isEmpty) continue;
-      lines.add(LyricLine(Duration(minutes: mins, seconds: secs, milliseconds: ms), text));
+      for (final m in matches) {
+        final mins = int.tryParse(m.group(1) ?? '0') ?? 0;
+        final secs = int.tryParse(m.group(2) ?? '0') ?? 0;
+        final fracRaw = m.group(3) ?? '0';
+        final ms = fracRaw.length == 2
+            ? (int.tryParse(fracRaw) ?? 0) * 10
+            : (fracRaw.length == 1
+                ? (int.tryParse(fracRaw) ?? 0) * 100
+                : int.tryParse(fracRaw.padRight(3, '0').substring(0, 3)) ?? 0);
+        lines.add(LyricLine(Duration(minutes: mins, seconds: secs, milliseconds: ms), text));
+      }
     }
     lines.sort((a, b) => a.time.compareTo(b.time));
     return lines;
@@ -115,15 +121,21 @@ class LyricsService {
       if (res.statusCode == 200) {
         final list = jsonDecode(res.body) as List<dynamic>;
         if (list.isNotEmpty) {
-          // Prefer an entry with syncedLyrics
+          // Prefer syncedLyrics with the closest duration match to the playing track.
           Map<String, dynamic>? best;
+          int bestScore = 1 << 30;
           for (final item in list) {
             if (item is Map<String, dynamic>) {
-              if ((item['syncedLyrics'] as String? ?? '').trim().isNotEmpty) {
+              final hasSynced = (item['syncedLyrics'] as String? ?? '').trim().isNotEmpty;
+              final itemDur = (item['duration'] as num?)?.round() ?? 0;
+              final durDiff = (track.durationSec > 0 && itemDur > 0)
+                  ? (itemDur - track.durationSec).abs()
+                  : 30;
+              final score = (hasSynced ? 0 : 10000) + durDiff;
+              if (score < bestScore) {
+                bestScore = score;
                 best = item;
-                break;
               }
-              best ??= item;
             }
           }
           if (best != null) {
