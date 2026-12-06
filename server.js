@@ -588,8 +588,68 @@ async function fetchAutoplayTrack(currentTrack) {
   }
 }
 
+function clearPrepareBarrier(room) {
+  if (room.prepareTimer) {
+    clearTimeout(room.prepareTimer);
+    room.prepareTimer = null;
+  }
+  room.preparingTrackId = null;
+  room.readyClients = null;
+}
+
+function commitTrackStart(room) {
+  if (!room.currentTrack) return;
+  clearPrepareBarrier(room);
+  room.position = 0;
+  room.isPlaying = true;
+  room.updatedAt = Date.now() + 200;
+  scheduleAutoAdvance(room);
+  broadcastRoom(room);
+}
+
+function checkSyncBarrier(room) {
+  if (!room.preparingTrackId || !room.readyClients) return;
+  const connected = Array.from(room.members.values()).filter((m) => m.connected);
+  if (connected.length === 0) {
+    clearPrepareBarrier(room);
+    return;
+  }
+  const allReady = connected.every((m) => room.readyClients.has(m.clientId));
+  if (allReady) {
+    commitTrackStart(room);
+  }
+}
+
+function startTrackWithSyncBarrier(room, track, notice) {
+  clearAutoAdvance(room);
+  clearPrepareBarrier(room);
+  dropRoomAudio(room);
+  room.currentTrack = track;
+  room.position = 0;
+  room.updatedAt = Date.now();
+
+  const connectedCount = Array.from(room.members.values()).filter((m) => m.connected).length;
+  if (connectedCount <= 1) {
+    room.isPlaying = true;
+    scheduleAutoAdvance(room);
+    broadcastRoom(room, notice);
+  } else {
+    room.isPlaying = false;
+    room.preparingTrackId = track.id;
+    room.readyClients = new Set();
+    room.prepareTimer = setTimeout(() => {
+      if (room.preparingTrackId === track.id) {
+        commitTrackStart(room);
+      }
+    }, 6000);
+    broadcastRoom(room, notice);
+  }
+  resolveAudioStream(track.id).catch(() => {});
+}
+
 async function advanceRoomTrack(room, actorName = 'System') {
   clearAutoAdvance(room);
+  clearPrepareBarrier(room);
   const finished = room.currentTrack;
 
   if (room.loopMode === 'track' && finished) {
@@ -606,28 +666,15 @@ async function advanceRoomTrack(room, actorName = 'System') {
   }
 
   if (room.queue.length > 0) {
-    dropRoomAudio(room);
-    room.currentTrack = room.queue.shift();
-    room.position = 0;
-    room.isPlaying = true;
-    room.updatedAt = Date.now();
-    scheduleAutoAdvance(room);
-    broadcastRoom(room, `${actorName} started next track`);
-    resolveAudioStream(room.currentTrack.id).catch(() => {});
+    const next = room.queue.shift();
+    startTrackWithSyncBarrier(room, next, `${actorName} started next track`);
     return;
   }
 
   if (room.autoplay && finished) {
     const next = await fetchAutoplayTrack(finished);
     if (next && rooms.has(room.code)) {
-      dropRoomAudio(room);
-      room.currentTrack = next;
-      room.position = 0;
-      room.isPlaying = true;
-      room.updatedAt = Date.now();
-      scheduleAutoAdvance(room);
-      broadcastRoom(room, `Autoplay: "${next.title}"`);
-      resolveAudioStream(next.id).catch(() => {});
+      startTrackWithSyncBarrier(room, next, `Autoplay: "${next.title}"`);
       return;
     }
   }
@@ -1036,28 +1083,14 @@ wss.on('connection', (ws, req) => {
       case 'play_track': {
         const track = sanitizeTrack(msg.track);
         if (!track) break;
-        dropRoomAudio(room);
-        room.currentTrack = track;
-        room.position = 0;
-        room.isPlaying = true;
-        room.updatedAt = Date.now();
-        scheduleAutoAdvance(room);
-        broadcastRoom(room, `${actorName} played "${track.title}"`);
-        // Pre-warm audio stream cache in background
-        resolveAudioStream(track.id).catch(() => {});
+        startTrackWithSyncBarrier(room, track, `${actorName} played "${track.title}"`);
         break;
       }
       case 'add_to_queue': {
         const track = sanitizeTrack(msg.track);
         if (!track) break;
         if (!room.currentTrack) {
-          dropRoomAudio(room);
-          room.currentTrack = track;
-          room.position = 0;
-          room.isPlaying = true;
-          room.updatedAt = Date.now();
-          scheduleAutoAdvance(room);
-          broadcastRoom(room, `${actorName} started "${track.title}"`);
+          startTrackWithSyncBarrier(room, track, `${actorName} started "${track.title}"`);
         } else {
           if (room.queue.length >= MAX_QUEUE_LENGTH) {
             ws.send(JSON.stringify({ type: 'error', message: `Queue limit (${MAX_QUEUE_LENGTH}) reached.` }));
@@ -1065,8 +1098,15 @@ wss.on('connection', (ws, req) => {
           }
           room.queue.push(track);
           broadcastRoom(room, `${actorName} queued "${track.title}"`);
+          resolveAudioStream(track.id).catch(() => {});
         }
-        resolveAudioStream(track.id).catch(() => {});
+        break;
+      }
+      case 'track_ready': {
+        if (room.preparingTrackId && msg.trackId === room.preparingTrackId && room.readyClients) {
+          room.readyClients.add(ws.clientId);
+          checkSyncBarrier(room);
+        }
         break;
       }
       case 'remove_from_queue': {
@@ -1079,6 +1119,7 @@ wss.on('connection', (ws, req) => {
       }
       case 'play': {
         if (!room.currentTrack) break;
+        clearPrepareBarrier(room);
         if (typeof msg.position === 'number' && !isNaN(msg.position)) {
           room.position = Math.max(0, msg.position);
         } else {
@@ -1150,6 +1191,7 @@ wss.on('connection', (ws, req) => {
     }, MEMBER_GRACE_MS);
 
     broadcastRoom(room);
+    checkSyncBarrier(room);
   });
 });
 

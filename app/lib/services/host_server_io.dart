@@ -95,6 +95,9 @@ class HostServer {
   double _positionSec = 0.0;
   int _updatedAtMs = DateTime.now().millisecondsSinceEpoch;
   Timer? _autoAdvanceTimer;
+  Timer? _prepareTimer;
+  String? _preparingTrackId;
+  Set<String>? _readyClients;
 
   final Map<String, _HostMember> _members = {};
 
@@ -437,9 +440,65 @@ class HostServer {
     );
   }
 
+  void _clearPrepareBarrier() {
+    _prepareTimer?.cancel();
+    _prepareTimer = null;
+    _preparingTrackId = null;
+    _readyClients = null;
+  }
+
+  void _commitTrackStart() {
+    if (_currentTrack == null) return;
+    _clearPrepareBarrier();
+    _positionSec = 0.0;
+    _isPlaying = true;
+    _updatedAtMs = DateTime.now().millisecondsSinceEpoch + 200;
+    _scheduleAutoAdvance();
+    _broadcastRoom();
+  }
+
+  void _checkSyncBarrier() {
+    if (_preparingTrackId == null || _readyClients == null) return;
+    final connected = _members.values.where((m) => m.connected).toList();
+    if (connected.isEmpty) {
+      _clearPrepareBarrier();
+      return;
+    }
+    if (connected.every((m) => _readyClients!.contains(m.clientId))) {
+      _commitTrackStart();
+    }
+  }
+
+  void _startTrackWithSyncBarrier(TrackItem track, String notice) {
+    _autoAdvanceTimer?.cancel();
+    _autoAdvanceTimer = null;
+    _clearPrepareBarrier();
+    _currentTrack = track;
+    _positionSec = 0.0;
+    _updatedAtMs = DateTime.now().millisecondsSinceEpoch;
+
+    final connectedCount = _members.values.where((m) => m.connected).length;
+    if (connectedCount <= 1) {
+      _isPlaying = true;
+      _scheduleAutoAdvance();
+      _broadcastRoom(notice);
+    } else {
+      _isPlaying = false;
+      _preparingTrackId = track.id;
+      _readyClients = <String>{};
+      _prepareTimer = Timer(const Duration(seconds: 6), () {
+        if (_preparingTrackId == track.id) {
+          _commitTrackStart();
+        }
+      });
+      _broadcastRoom(notice);
+    }
+  }
+
   Future<void> _advanceTrack(String actor) async {
     _autoAdvanceTimer?.cancel();
     _autoAdvanceTimer = null;
+    _clearPrepareBarrier();
     final finished = _currentTrack;
 
     if (_loopMode == 'track' && finished != null) {
@@ -456,12 +515,8 @@ class HostServer {
     }
 
     if (_queue.isNotEmpty) {
-      _currentTrack = _queue.removeAt(0);
-      _positionSec = 0.0;
-      _isPlaying = true;
-      _updatedAtMs = DateTime.now().millisecondsSinceEpoch;
-      _scheduleAutoAdvance();
-      _broadcastRoom('$actor started next track');
+      final next = _queue.removeAt(0);
+      _startTrackWithSyncBarrier(next, '$actor started next track');
       return;
     }
 
@@ -470,12 +525,7 @@ class HostServer {
         final results = await _youtubeService!.search('${finished.author} ${finished.title}');
         final next = results.where((t) => t.id != finished.id).firstOrNull;
         if (next != null) {
-          _currentTrack = next;
-          _positionSec = 0.0;
-          _isPlaying = true;
-          _updatedAtMs = DateTime.now().millisecondsSinceEpoch;
-          _scheduleAutoAdvance();
-          _broadcastRoom('Autoplay: "${next.title}"');
+          _startTrackWithSyncBarrier(next, 'Autoplay: "${next.title}"');
           return;
         }
       } catch (_) {}
@@ -667,12 +717,7 @@ class HostServer {
             if (trackJson is Map) {
               final track = TrackItem.fromJson(Map<String, dynamic>.from(trackJson));
               if (!RegExp(r'^[a-zA-Z0-9_-]{6,20}$').hasMatch(track.id)) break;
-              _currentTrack = track;
-              _positionSec = 0.0;
-              _isPlaying = true;
-              _updatedAtMs = DateTime.now().millisecondsSinceEpoch;
-              _scheduleAutoAdvance();
-              _broadcastRoom('$actor played "${track.title}"');
+              _startTrackWithSyncBarrier(track, '$actor played "${track.title}"');
             }
             break;
           case 'add_to_queue':
@@ -681,16 +726,20 @@ class HostServer {
               final track = TrackItem.fromJson(Map<String, dynamic>.from(trackJson));
               if (!RegExp(r'^[a-zA-Z0-9_-]{6,20}$').hasMatch(track.id)) break;
               if (_currentTrack == null) {
-                _currentTrack = track;
-                _positionSec = 0.0;
-                _isPlaying = true;
-                _updatedAtMs = DateTime.now().millisecondsSinceEpoch;
-                _scheduleAutoAdvance();
-                _broadcastRoom('$actor started "${track.title}"');
+                _startTrackWithSyncBarrier(track, '$actor started "${track.title}"');
               } else if (_queue.length < 50) {
                 _queue.add(track);
                 _broadcastRoom('$actor queued "${track.title}"');
               }
+            }
+            break;
+          case 'track_ready':
+            if (_preparingTrackId != null &&
+                msg['trackId'] == _preparingTrackId &&
+                boundClientId != null &&
+                _readyClients != null) {
+              _readyClients!.add(boundClientId!);
+              _checkSyncBarrier();
             }
             break;
           case 'remove_from_queue':
@@ -702,6 +751,7 @@ class HostServer {
             break;
           case 'play':
             if (_currentTrack == null) break;
+            _clearPrepareBarrier();
             _positionSec = (msg['position'] as num?)?.toDouble() ?? _livePosition();
             _isPlaying = true;
             _updatedAtMs = DateTime.now().millisecondsSinceEpoch;
@@ -752,6 +802,7 @@ class HostServer {
           _broadcastRoom('${member.name} timed out');
         });
         _broadcastRoom();
+        _checkSyncBarrier();
       },
       onError: (_) {},
     );
@@ -760,6 +811,7 @@ class HostServer {
   Future<void> stop() async {
     _autoAdvanceTimer?.cancel();
     _autoAdvanceTimer = null;
+    _clearPrepareBarrier();
     for (final m in _members.values) {
       m.graceTimer?.cancel();
       await m.socket?.close();

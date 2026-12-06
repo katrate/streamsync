@@ -617,9 +617,14 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     _isLoadingAudio = false;
     notifyListeners();
 
+    // Notify host/server that this device has buffered the track and is ready to start together.
+    _send({'type': 'track_ready', 'trackId': track.id});
+
     if ((_roomState ?? state).isPlaying) {
       // Do not await localPlay(): just_audio's play() Future resolves only when paused/completed.
       unawaited(audioHandler.localPlay());
+    } else if (audioHandler.player.playing) {
+      await audioHandler.localPause();
     }
   }
 
