@@ -5,7 +5,7 @@
 ; Also registers the streamsync:// protocol so invite links open the app.
 
 #define MyAppName "StreamSync"
-#define MyAppVersion "1.5.0"
+#define MyAppVersion "1.6.0"
 #define MyAppPublisher "StreamSync"
 #define MyAppExeName "StreamSync.exe"
 
