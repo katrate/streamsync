@@ -76,6 +76,12 @@ class RoomState {
   final bool hasPin;
   final String loopMode; // 'off' | 'track' | 'queue'
   final bool autoplay;
+  // True once the host device has uploaded the current track to the server,
+  // so clients can play out of the room instead of resolving YouTube.
+  final bool audioReady;
+  // True when the host said it cannot relay this track (e.g. it is a web
+  // client), so clients should stop waiting and source audio themselves.
+  final bool audioSkip;
 
   const RoomState({
     required this.code,
@@ -91,6 +97,8 @@ class RoomState {
     this.hasPin = false,
     this.loopMode = 'off',
     this.autoplay = false,
+    this.audioReady = false,
+    this.audioSkip = false,
   });
 
   factory RoomState.fromJson(Map<String, dynamic> json) => RoomState(
@@ -113,5 +121,7 @@ class RoomState {
         hasPin: json['hasPin'] as bool? ?? false,
         loopMode: json['loopMode'] as String? ?? 'off',
         autoplay: json['autoplay'] as bool? ?? false,
+        audioReady: json['audioReady'] as bool? ?? false,
+        audioSkip: json['audioSkip'] as bool? ?? false,
       );
 }

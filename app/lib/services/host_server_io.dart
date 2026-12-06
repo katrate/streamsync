@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
 import 'package:network_info_plus/network_info_plus.dart';
 import '../models/track.dart';
 import 'room_code_codec.dart';
@@ -21,6 +23,55 @@ class _HostMember {
   });
 }
 
+/// One track's audio, downloaded from YouTube exactly once and then served
+/// from memory to every client of the local room — so only the host device
+/// ever talks to YouTube, and joiners start instantly.
+class _StreamCache {
+  _StreamCache(this.videoId);
+
+  final String videoId;
+  final List<Uint8List> parts = <Uint8List>[];
+  int received = 0;
+  int total = -1; // -1 until the upstream response headers arrive
+  String contentType = 'audio/mp4';
+  bool done = false;
+  bool failed = false;
+  HttpClient? client;
+
+  final StreamController<void> _changed = StreamController<void>.broadcast();
+
+  bool get terminal => done || failed;
+
+  void notify() {
+    if (!_changed.isClosed) _changed.add(null);
+  }
+
+  /// Resolves when new bytes arrive or the fill finishes/fails. Subscribes
+  /// before re-checking the state so an event landing in between cannot be
+  /// missed.
+  Future<void> changed() async {
+    if (terminal) return;
+    final gate = Completer<void>();
+    final sub = _changed.stream.listen((_) {
+      if (!gate.isCompleted) gate.complete();
+    });
+    if (terminal) {
+      await sub.cancel();
+      return;
+    }
+    await gate.future;
+    await sub.cancel();
+  }
+
+  /// Stops a fill that has been superseded by another track.
+  void abort() {
+    failed = true;
+    notify();
+    client?.close(force: true);
+    client = null;
+  }
+}
+
 /// Runs on the room creator's device (Android, iOS, Windows, macOS, Linux)
 /// to coordinate room state, sync timestamps, and proxy search/audio for web clients.
 class HostServer {
@@ -36,6 +87,7 @@ class HostServer {
   bool _hostOnlyControls = false;
   String _loopMode = 'off';
   bool _autoplay = false;
+  _StreamCache? _streamCache;
 
   TrackItem? _currentTrack;
   final List<TrackItem> _queue = [];
@@ -166,13 +218,172 @@ class HostServer {
       return;
     }
 
+    final rawRange = req.headers.value(HttpHeaders.rangeHeader);
+    final range =
+        (rawRange != null && RegExp(r'^bytes=\d*-\d*$').hasMatch(rawRange))
+        ? rawRange
+        : null;
+
+    // Wait for the fill's upstream headers, which carry the total length we
+    // need before we can answer a range request.
+    final cache = _cacheFor(videoId);
+    while (cache.total < 0 && !cache.terminal) {
+      await cache.changed();
+    }
+    if (cache.failed || cache.total < 0) {
+      // The one-shot download failed — fall back to proxying this request
+      // straight through, exactly as before.
+      await _liveProxy(req, videoId, range);
+      return;
+    }
+
+    try {
+      await _serveCached(cache, req, range);
+    } catch (_) {
+      // The client hung up mid-stream; there is nothing left to send.
+      try {
+        await req.response.close();
+      } catch (_) {}
+    }
+  }
+
+  _StreamCache _cacheFor(String videoId) {
+    final existing = _streamCache;
+    if (existing == null || existing.videoId != videoId) {
+      existing?.abort();
+      final fresh = _StreamCache(videoId);
+      _streamCache = fresh;
+      unawaited(_fillCache(fresh));
+    }
+    return _streamCache!;
+  }
+
+  /// Downloads the whole track once, appending into [cache] as it goes so
+  /// clients can start serving before the download finishes.
+  Future<void> _fillCache(_StreamCache cache) async {
+    final client = HttpClient();
+    cache.client = client;
+    try {
+      final streamUrl = await _youtubeService!.resolveAudioUrl(cache.videoId);
+      final upstreamReq = await client.getUrl(Uri.parse(streamUrl));
+      upstreamReq.headers.set(HttpHeaders.rangeHeader, 'bytes=0-');
+      final upstreamRes = await upstreamReq.close();
+      if (upstreamRes.statusCode != 200 && upstreamRes.statusCode != 206) {
+        throw Exception('upstream HTTP ${upstreamRes.statusCode}');
+      }
+      cache.contentType =
+          upstreamRes.headers.contentType?.toString() ?? 'audio/mp4';
+      cache.total = _upstreamTotal(upstreamRes) ?? -1;
+      cache.notify();
+
+      await for (final chunk in upstreamRes) {
+        if (cache.failed) return;
+        final bytes = Uint8List.fromList(chunk);
+        cache.parts.add(bytes);
+        cache.received += bytes.length;
+        cache.notify();
+      }
+      if (cache.failed) return;
+      if (cache.total < 0) cache.total = cache.received;
+      if (cache.received >= cache.total) {
+        cache.done = true;
+      } else {
+        cache.failed = true; // stream ended early
+      }
+    } catch (_) {
+      cache.failed = true;
+    } finally {
+      cache.notify();
+      client.close(force: true);
+      cache.client = null;
+    }
+  }
+
+  int? _upstreamTotal(HttpClientResponse res) {
+    final contentRange = res.headers.value(HttpHeaders.contentRangeHeader);
+    if (contentRange != null && contentRange.contains('/')) {
+      final total = int.tryParse(contentRange.split('/').last.trim());
+      if (total != null && total > 0) return total;
+    }
+    final length = res.headers.contentLength;
+    return length > 0 ? length : null;
+  }
+
+  Future<void> _serveCached(
+    _StreamCache cache,
+    HttpRequest req,
+    String? range,
+  ) async {
+    final total = cache.total;
+    var start = 0;
+    var end = total - 1;
+    var partial = false;
+    if (range != null) {
+      final m = RegExp(r'^bytes=(\d*)-(\d*)$').firstMatch(range)!;
+      partial = true;
+      if (m.group(1)!.isNotEmpty) start = int.parse(m.group(1)!);
+      if (m.group(2)!.isNotEmpty) end = int.parse(m.group(2)!);
+    }
+    if (start >= total || start > end) {
+      req.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+      req.response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$total');
+      await req.response.close();
+      return;
+    }
+    end = min(end, total - 1);
+
+    req.response.statusCode = partial
+        ? HttpStatus.partialContent
+        : HttpStatus.ok;
+    req.response.headers.set(
+      HttpHeaders.contentTypeHeader,
+      cache.contentType,
+    );
+    req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+    if (partial) {
+      req.response.headers.set(
+        HttpHeaders.contentRangeHeader,
+        'bytes $start-$end/$total',
+      );
+    }
+    req.response.headers.set(
+      HttpHeaders.contentLengthHeader,
+      '${end - start + 1}',
+    );
+
+    var cursor = start;
+    while (cursor <= end) {
+      while (cache.received <= cursor && !cache.terminal) {
+        await cache.changed();
+      }
+      if (cache.received <= cursor) break; // failed mid-download
+      final available = min(end, cache.received - 1);
+      var acc = 0;
+      for (final part in cache.parts) {
+        final partStart = acc;
+        final partEnd = acc + part.length - 1;
+        acc = partEnd + 1;
+        if (partEnd < cursor) continue;
+        if (partStart > available) break;
+        final from = max(0, cursor - partStart);
+        final to = min(part.length - 1, available - partStart);
+        req.response.add(part.sublist(from, to + 1));
+        cursor = partStart + to + 1;
+      }
+      await req.response.flush();
+    }
+    await req.response.close();
+  }
+
+  /// The original pass-through proxy, used when the one-shot cache fill
+  /// fails so playback is never worse than it was before caching.
+  Future<void> _liveProxy(HttpRequest req, String videoId, String? range) async {
     final client = HttpClient();
     try {
       final streamUrl = await _youtubeService!.resolveAudioUrl(videoId);
       final upstreamReq = await client.getUrl(Uri.parse(streamUrl));
-      final rangeHeader = req.headers.value(HttpHeaders.rangeHeader);
-      if (rangeHeader != null && RegExp(r'^bytes=\d+-\d*$').hasMatch(rangeHeader)) {
-        upstreamReq.headers.set(HttpHeaders.rangeHeader, rangeHeader);
+      if (range != null) {
+        upstreamReq.headers.set(HttpHeaders.rangeHeader, range);
       }
       final upstreamRes = await upstreamReq.close();
 

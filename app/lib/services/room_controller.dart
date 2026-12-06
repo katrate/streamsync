@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
@@ -39,6 +40,12 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   Timer? _driftTimer;
   final List<Timer> _syncBurst = [];
   bool _rateNudged = false;
+  // Waiting for the room host to relay the current track's audio.
+  Timer? _audioRetryTimer;
+  String? _waitingTrackId;
+  int _audioWaitAttempts = 0;
+  // The last track this device uploaded to the room server (host only).
+  String? _uploadedTrackId;
   int _reconnectAttempts = 0;
 
   bool _isConnected = false;
@@ -447,6 +454,14 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
         }
         _roomState = state;
         _activeCode = state.code.isNotEmpty ? state.code : _activeCode;
+        // In a cloud room the host device is the audio source: it uploads
+        // the current track once and every client plays out of the room.
+        if (_isHost && _isServerRoom) {
+          final hosted = state.currentTrack;
+          if (hosted != null && _uploadedTrackId != hosted.id) {
+            unawaited(_uploadTrackAudio(hosted));
+          }
+        }
         _syncAudio(state);
       }
       if (msg['notice'] is String) {
@@ -471,6 +486,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _syncAudio(RoomState state) async {
     final track = state.currentTrack;
     if (track == null) {
+      _audioRetryTimer?.cancel();
       _loadedTrackId = null;
       await audioHandler.clearTrack();
       return;
@@ -479,46 +495,86 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     final expectedPos = _expectedPositionSec(state);
 
     if (_loadedTrackId != track.id) {
-      _loadedTrackId = track.id;
+      // A wait left over from the previous track must not outlive it.
+      if (_waitingTrackId != null && _waitingTrackId != track.id) {
+        _audioRetryTimer?.cancel();
+        _waitingTrackId = null;
+        _audioWaitAttempts = 0;
+        _isLoadingAudio = false;
+      }
+      // An open is already in flight — unless we are the ones waiting for the
+      // host's upload, in which case this call is the retry.
+      if (_isLoadingAudio && _waitingTrackId != track.id) return;
+
       _isLoadingAudio = true;
       _rateNudged = false;
       unawaited(audioHandler.setRate(1.0));
       notifyListeners();
 
       try {
-        final String url;
-        if (kIsWeb && _activeEndpoint != null) {
-          url = 'http://${_activeEndpoint!.ip}:${_activeEndpoint!.port}/api/stream/${Uri.encodeComponent(track.id)}';
-        } else {
-          url = await youtubeService.resolveAudioUrl(track.id);
-        }
-        // Re-calculate live position after network resolution
-        final livePos = _expectedPositionSec(_roomState ?? state);
-        await audioHandler.loadTrack(
-          track,
-          url,
-          startPos: Duration(milliseconds: (livePos * 1000).round()),
-        );
-        // Opening the stream took time, so `livePos` is stale by now. Re-align
-        // while the audio is still inaudible — otherwise the drift ticker
-        // jerks the joiner a moment after they start hearing the track.
-        final afterOpen = _expectedPositionSec(_roomState ?? state);
-        final actual = audioHandler.player.position.inMilliseconds / 1000.0;
-        if ((afterOpen - actual).abs() > 0.15) {
-          await audioHandler.localSeek(
-            Duration(milliseconds: (afterOpen * 1000).round()),
-          );
-        }
-        _isLoadingAudio = false;
-        notifyListeners();
+        var url = await _playUrlFor(state, track);
 
-        if ((_roomState ?? state).isPlaying) {
-          // Do not await localPlay(): just_audio's play() Future resolves only when paused/completed.
-          unawaited(audioHandler.localPlay());
+        if (url == null) {
+          // The host device has not finished uploading this track. Wait for
+          // it so the room plays from one source instead of every device
+          // resolving YouTube on its own.
+          if (_waitingTrackId != track.id) {
+            _waitingTrackId = track.id;
+            _audioWaitAttempts = 0;
+            // The room has moved on; stop whatever this device was still
+            // playing from the previous track.
+            unawaited(audioHandler.clearTrack());
+          }
+          if (_audioRetryTimer?.isActive ?? false) return;
+          _audioWaitAttempts += 1;
+          if (_audioWaitAttempts <= 8) {
+            _audioRetryTimer = Timer(const Duration(milliseconds: 700), () {
+              final s = _roomState;
+              if (s != null && s.currentTrack?.id == track.id) {
+                unawaited(_syncAudio(s));
+              }
+            });
+            return;
+          }
+          // The host is not going to relay this track; play it ourselves.
+          url = await _fallbackTrackUrl(track);
+        }
+
+        _waitingTrackId = null;
+        _audioWaitAttempts = 0;
+        _audioRetryTimer?.cancel();
+
+        final relayed = _isRelayUrl(url);
+        try {
+          await _openTrack(track, url, state);
+        } catch (_) {
+          if (!relayed || kIsWeb) rethrow;
+          // The host's proxy went away mid-track — open the stream from this
+          // device instead of giving up on the room.
+          await _openTrack(
+            track,
+            await youtubeService.resolveAudioUrl(track.id),
+            state,
+          );
         }
       } catch (e) {
         _isLoadingAudio = false;
         _notice = 'Failed to load audio: $e';
+        // Retry a couple of times instead of staying silent until the next
+        // room broadcast happens to arrive.
+        if (_waitingTrackId != track.id) {
+          _waitingTrackId = track.id;
+          _audioWaitAttempts = 0;
+        }
+        _audioWaitAttempts += 1;
+        if (_audioWaitAttempts <= 3 && !(_audioRetryTimer?.isActive ?? false)) {
+          _audioRetryTimer = Timer(const Duration(seconds: 2), () {
+            final s = _roomState;
+            if (s != null && s.currentTrack?.id == track.id) {
+              unawaited(_syncAudio(s));
+            }
+          });
+        }
         notifyListeners();
       }
     } else {
@@ -534,6 +590,166 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  /// Opens the track and lands on the room's live position.
+  Future<void> _openTrack(TrackItem track, String url, RoomState state) async {
+    final livePos = _expectedPositionSec(_roomState ?? state);
+    await audioHandler.loadTrack(
+      track,
+      url,
+      startPos: Duration(milliseconds: (livePos * 1000).round()),
+    );
+    // Opening the stream took time, so `livePos` is stale by now. Re-align
+    // while the audio is still inaudible — otherwise the drift ticker jerks
+    // the joiner a moment after they start hearing the track.
+    final afterOpen = _expectedPositionSec(_roomState ?? state);
+    final actual = audioHandler.player.position.inMilliseconds / 1000.0;
+    if ((afterOpen - actual).abs() > 0.15) {
+      await audioHandler.localSeek(
+        Duration(milliseconds: (afterOpen * 1000).round()),
+      );
+    }
+    _loadedTrackId = track.id;
+    _isLoadingAudio = false;
+    notifyListeners();
+
+    if ((_roomState ?? state).isPlaying) {
+      // Do not await localPlay(): just_audio's play() Future resolves only when paused/completed.
+      unawaited(audioHandler.localPlay());
+    }
+  }
+
+  /// Where this device should open the current track from — or null while the
+  /// room's host is still uploading it, meaning the caller should wait.
+  Future<String?> _playUrlFor(RoomState state, TrackItem track) async {
+    if (!_isServerRoom) {
+      // Local room: everyone (the host included) plays out of the host's own
+      // proxy, which resolves YouTube exactly once per track.
+      if (_activeEndpoint != null) {
+        return 'http://${_activeEndpoint!.ip}:${_activeEndpoint!.port}'
+            '/api/stream/${Uri.encodeComponent(track.id)}';
+      }
+      return youtubeService.resolveAudioUrl(track.id);
+    }
+
+    // The host device is the source for a cloud room, so it never waits on
+    // its own upload.
+    if (_isHost) {
+      if (kIsWeb) return '/api/stream/${Uri.encodeComponent(track.id)}';
+      return youtubeService.resolveAudioUrl(track.id);
+    }
+
+    if (state.audioReady) {
+      return '${kIsWeb ? '' : 'https://$cloudHost'}'
+          '/api/room-audio/${Uri.encodeComponent(state.code)}';
+    }
+    if (state.audioSkip) return _fallbackTrackUrl(track);
+
+    // The host is still uploading this track.
+    return null;
+  }
+
+  /// Where to play when the room is not relaying audio for this track.
+  Future<String> _fallbackTrackUrl(TrackItem track) async {
+    // Web cannot reach InnerTube directly (CORS), so it always goes through
+    // the server's proxy.
+    if (kIsWeb) return '/api/stream/${Uri.encodeComponent(track.id)}';
+    return youtubeService.resolveAudioUrl(track.id);
+  }
+
+  bool _isRelayUrl(String url) =>
+      url.contains('/api/stream/') || url.contains('/api/room-audio/');
+
+  /// Uploads the current track's bytes to the room server over the room
+  /// WebSocket, so every other client plays out of the room instead of
+  /// resolving YouTube on their own device.
+  Future<void> _uploadTrackAudio(TrackItem track) async {
+    _uploadedTrackId = track.id;
+    if (kIsWeb) {
+      // A browser cannot stream YouTube's response into the socket, so tell
+      // the room not to wait for a relay from this device.
+      _send({'type': 'audio_skip', 'videoId': track.id});
+      return;
+    }
+    try {
+      final streamUrl = await youtubeService.resolveAudioUrl(track.id);
+      final client = http.Client();
+      try {
+        final request = http.Request('GET', Uri.parse(streamUrl));
+        request.headers['Range'] = 'bytes=0-';
+        final resp = await client.send(request);
+        if (resp.statusCode != 200 && resp.statusCode != 206) {
+          throw Exception('stream HTTP ${resp.statusCode}');
+        }
+        final total = _totalBytes(resp.headers);
+        if (total <= 0) throw Exception('unknown stream length');
+        _send({
+          'type': 'audio_meta',
+          'videoId': track.id,
+          'byteLength': total,
+          'mimeType': (resp.headers['content-type'] ?? 'audio/mp4')
+              .split(';')
+              .first
+              .trim(),
+        });
+
+        // Frames carry a "<videoId>\n" tag so the server can drop a late
+        // frame belonging to a track that has already been replaced.
+        final prefix = utf8.encode('${track.id}\n');
+        final frameLimit = 24 * 1024 - prefix.length; // server maxPayload 32KB
+        final pending = BytesBuilder(copy: false);
+        var pendingLen = 0;
+        var sent = 0;
+        await for (final chunk in resp.stream) {
+          if (_uploadedTrackId != track.id) return; // superseded by a skip
+          var offset = 0;
+          while (offset < chunk.length) {
+            final take = min(frameLimit - pendingLen, chunk.length - offset);
+            pending.add(chunk.sublist(offset, offset + take));
+            pendingLen += take;
+            offset += take;
+            if (pendingLen >= frameLimit) {
+              _sendFrame(prefix, pending.takeBytes());
+              pendingLen = 0;
+            }
+          }
+          sent += chunk.length;
+        }
+        if (_uploadedTrackId != track.id) return;
+        if (sent < total) {
+          _send({'type': 'audio_skip', 'videoId': track.id});
+          return;
+        }
+        _send({'type': 'audio_end', 'videoId': track.id});
+      } finally {
+        client.close();
+      }
+    } catch (_) {
+      if (_uploadedTrackId == track.id) {
+        _send({'type': 'audio_skip', 'videoId': track.id});
+      }
+    }
+  }
+
+  void _sendFrame(List<int> prefix, List<int> payload) {
+    final sink = _channel?.sink;
+    if (sink == null) return;
+    final frame = BytesBuilder(copy: false)
+      ..add(prefix)
+      ..add(payload);
+    try {
+      sink.add(frame.takeBytes());
+    } catch (_) {}
+  }
+
+  int _totalBytes(Map<String, String> headers) {
+    final contentRange = headers['content-range'];
+    if (contentRange != null && contentRange.contains('/')) {
+      final total = int.tryParse(contentRange.split('/').last.trim());
+      if (total != null && total > 0) return total;
+    }
+    return int.tryParse(headers['content-length'] ?? '') ?? 0;
+  }
+
   // Everything below is scoped to a single room session: drop it whenever the
   // room changes so a recreated room never shows the previous room's tracks,
   // and so the new room's track always gets loaded instead of being assumed
@@ -544,6 +760,12 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     _searchError = null;
     _loadedTrackId = null;
     _rateNudged = false;
+    _audioRetryTimer?.cancel();
+    _audioRetryTimer = null;
+    _waitingTrackId = null;
+    _audioWaitAttempts = 0;
+    _uploadedTrackId = null;
+    _isLoadingAudio = false;
   }
 
   // --- User Actions ---
@@ -659,6 +881,8 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     _reconnectTimer?.cancel();
     _pingTimer?.cancel();
     _driftTimer?.cancel();
+    _audioRetryTimer?.cancel();
+    _audioRetryTimer = null;
     for (final t in _syncBurst) {
       t.cancel();
     }
@@ -691,6 +915,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     _reconnectTimer?.cancel();
     _pingTimer?.cancel();
     _driftTimer?.cancel();
+    _audioRetryTimer?.cancel();
     for (final t in _syncBurst) {
       t.cancel();
     }

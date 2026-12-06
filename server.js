@@ -417,6 +417,96 @@ app.get('/api/stream/:videoId', async (req, res) => {
   }
 });
 
+// --- Room audio relay -------------------------------------------------------
+// Render's datacenter IP is bot-flagged, so this server cannot resolve YouTube
+// itself. The room's host device uploads the current track's bytes over its
+// WebSocket instead, and this serves them back to every client with Range
+// support: a joiner plays straight out of the room rather than resolving
+// YouTube on their own device.
+
+const MAX_ROOM_AUDIO_BYTES = 32 * 1024 * 1024;
+const ROOM_AUDIO_CHUNK_LIMIT = 24 * 1024; // WebSocket maxPayload is 32KB
+
+function dropRoomAudio(room) {
+  room.audio = null;
+}
+
+function feedRoomAudio(ws, data) {
+  const room = rooms.get(ws.roomCode);
+  const audio = room && room.audio;
+  if (!audio || audio.complete || audio.skipped) return;
+  if (ws.clientId !== room.hostClientId) return;
+  const buf = Buffer.from(data);
+  // Every frame is tagged "<videoId>\n" so a late frame from the previous
+  // track can never be written into this track's buffer.
+  const nl = buf.indexOf(0x0a);
+  if (nl <= 0) return;
+  if (buf.subarray(0, nl).toString('utf8') !== audio.videoId) return;
+  const chunk = buf.subarray(nl + 1);
+  if (chunk.length === 0) return;
+  audio.chunks.push(chunk);
+  audio.received += chunk.length;
+  if (audio.received >= audio.byteLength) {
+    audio.received = audio.byteLength;
+    audio.complete = true;
+    broadcastRoom(room);
+  }
+}
+
+function sliceRoomAudio(audio, start, endInclusive) {
+  const parts = [];
+  let offset = 0;
+  for (const chunk of audio.chunks) {
+    const chunkStart = offset;
+    const chunkEnd = offset + chunk.length - 1;
+    offset = chunkEnd + 1;
+    if (chunkEnd < start) continue;
+    if (chunkStart > endInclusive) break;
+    const from = Math.max(0, start - chunkStart);
+    const to = Math.min(chunk.length - 1, endInclusive - chunkStart);
+    parts.push(chunk.subarray(from, to + 1));
+  }
+  return Buffer.concat(parts);
+}
+
+app.get('/api/room-audio/:code', (req, res) => {
+  const code = String(req.params.code || '').toUpperCase();
+  const room = rooms.get(code);
+  const audio = room && room.audio;
+  if (!audio || !audio.complete || !room.currentTrack || audio.videoId !== room.currentTrack.id) {
+    return res.status(404).json({ error: 'Room audio is not ready yet.' });
+  }
+
+  const total = audio.byteLength;
+  res.setHeader('Content-Type', audio.mimeType);
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Cache-Control', 'no-store');
+
+  let start = 0;
+  let end = total - 1;
+  const range = req.headers.range;
+  if (range && /^bytes=\d*-\d*$/.test(range)) {
+    const [, rawStart, rawEnd] = range.match(/^bytes=(\d*)-(\d*)$/);
+    if (rawStart) start = Number(rawStart);
+    if (rawEnd) end = Number(rawEnd);
+    if (start >= total || start > end) {
+      res.status(416);
+      res.setHeader('Content-Range', `bytes */${total}`);
+      return res.end();
+    }
+    end = Math.min(end, total - 1);
+    res.status(206);
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+  } else {
+    res.status(200);
+  }
+
+  const length = end - start + 1;
+  res.setHeader('Content-Length', length);
+  if (req.method === 'HEAD') return res.end();
+  res.end(sliceRoomAudio(audio, start, end));
+});
+
 // --- Room & WebSocket Sync ---
 
 const rooms = new Map();
@@ -510,6 +600,7 @@ async function advanceRoomTrack(room, actorName = 'System') {
   }
 
   if (room.queue.length > 0) {
+    dropRoomAudio(room);
     room.currentTrack = room.queue.shift();
     room.position = 0;
     room.isPlaying = true;
@@ -523,6 +614,7 @@ async function advanceRoomTrack(room, actorName = 'System') {
   if (room.autoplay && finished) {
     const next = await fetchAutoplayTrack(finished);
     if (next && rooms.has(room.code)) {
+      dropRoomAudio(room);
       room.currentTrack = next;
       room.position = 0;
       room.isPlaying = true;
@@ -562,6 +654,22 @@ function serializeRoom(room) {
     hasPin: Boolean(room.pinHash),
     loopMode: room.loopMode,
     autoplay: room.autoplay,
+    // True once the host device has finished uploading the current track, so
+    // clients can play out of the room instead of resolving YouTube themselves.
+    audioReady: Boolean(
+      room.audio &&
+      room.audio.complete &&
+      room.currentTrack &&
+      room.audio.videoId === room.currentTrack.id,
+    ),
+    // The host announced it will not relay this track (it is a web client,
+    // or its upload failed), so clients should stop waiting for one.
+    audioSkip: Boolean(
+      room.audio &&
+      room.audio.skipped &&
+      room.currentTrack &&
+      room.audio.videoId === room.currentTrack.id,
+    ),
   };
 }
 
@@ -627,7 +735,15 @@ wss.on('connection', (ws, req) => {
     ws.isAlive = true;
   });
 
-  ws.on('message', (raw) => {
+  ws.on('message', (raw, isBinary) => {
+    // Audio relay frames from the room host. Handled before the JSON rate
+    // limiter, which exists to throttle chat-shaped traffic — a 5MB track
+    // would trip it instantly.
+    if (isBinary) {
+      feedRoomAudio(ws, raw);
+      return;
+    }
+
     const now = Date.now();
     if (now - ws.msgWindowStart > 5000) {
       ws.msgWindowStart = now;
@@ -650,6 +766,60 @@ wss.on('connection', (ws, req) => {
 
     if (msg.type === 'ping') {
       ws.send(JSON.stringify({ type: 'pong', clientTime: msg.clientTime, serverTime: Date.now() }));
+      return;
+    }
+
+    if (msg.type === 'audio_meta') {
+      const room = rooms.get(ws.roomCode);
+      if (!room || ws.clientId !== room.hostClientId) return;
+      const videoId = String(msg.videoId || '');
+      const byteLength = Number(msg.byteLength) || 0;
+      if (!room.currentTrack || room.currentTrack.id !== videoId) return;
+      if (byteLength <= 0 || byteLength > MAX_ROOM_AUDIO_BYTES) return;
+      if (room.audio && room.audio.videoId === videoId && room.audio.received > 0) return;
+      room.audio = {
+        videoId,
+        byteLength,
+        mimeType: String(msg.mimeType || 'audio/mp4'),
+        chunks: [],
+        received: 0,
+        complete: false,
+      };
+      return;
+    }
+
+    if (msg.type === 'audio_end') {
+      const room = rooms.get(ws.roomCode);
+      const audio = room && room.audio;
+      if (!audio || ws.clientId !== room.hostClientId) return;
+      if (audio.received >= audio.byteLength) {
+        if (!audio.complete) {
+          audio.complete = true;
+          broadcastRoom(room);
+        }
+      } else {
+        // Truncated upload — drop it so clients resolve directly instead of
+        // playing a file that stops half way.
+        dropRoomAudio(room);
+        broadcastRoom(room);
+      }
+      return;
+    }
+
+    if (msg.type === 'audio_skip') {
+      const room = rooms.get(ws.roomCode);
+      if (!room || ws.clientId !== room.hostClientId) return;
+      const videoId = String(msg.videoId || '');
+      if (!room.currentTrack || room.currentTrack.id !== videoId) return;
+      room.audio = {
+        videoId,
+        skipped: true,
+        chunks: [],
+        received: 0,
+        byteLength: 0,
+        complete: false,
+      };
+      broadcastRoom(room);
       return;
     }
 
@@ -860,6 +1030,7 @@ wss.on('connection', (ws, req) => {
       case 'play_track': {
         const track = sanitizeTrack(msg.track);
         if (!track) break;
+        dropRoomAudio(room);
         room.currentTrack = track;
         room.position = 0;
         room.isPlaying = true;
@@ -874,6 +1045,7 @@ wss.on('connection', (ws, req) => {
         const track = sanitizeTrack(msg.track);
         if (!track) break;
         if (!room.currentTrack) {
+          dropRoomAudio(room);
           room.currentTrack = track;
           room.position = 0;
           room.isPlaying = true;
