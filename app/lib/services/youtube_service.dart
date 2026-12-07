@@ -23,6 +23,9 @@ class _CachedStream {
 ///
 /// The request goes out from the user's own IP, so YouTube serves it normally.
 class YouTubeService {
+  static const _musicSearchEndpoint =
+      'https://music.youtube.com/youtubei/v1/search'
+      '?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8&prettyPrint=false';
   static const _searchEndpoint =
       'https://www.youtube.com/youtubei/v1/search'
       '?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8&prettyPrint=false';
@@ -31,6 +34,8 @@ class YouTubeService {
       '?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8&prettyPrint=false';
 
   static const _webClientVersion = '2.20261203.03.00';
+  static const _musicClientVersion = '1.20261201.01.00';
+  static const _musicSongsParams = 'EgWKAQIIAWoMEAMQBBAJEAoQBRAV';
   static const _browserUa =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -46,11 +51,103 @@ class YouTubeService {
   String? _visitorData;
   DateTime? _visitorDataAt;
 
-  /// Search YouTube via InnerTube (WEB client). Returns up to 12 tracks.
+  static final _nonMusicPattern = RegExp(
+    r'\b(shorts?|podcast|interview|reaction|reacts|tutorial|unboxing|gameplay|walkthrough|trailer|full\s*movie|highlights|vlog|episode|review|audiobook)\b',
+    caseSensitive: false,
+  );
+
+  /// Search YouTube Music (Songs only) first, falling back to filtered YouTube
+  /// search if YouTube Music returns nothing.
   Future<List<TrackItem>> search(String query) async {
     final q = query.trim();
     if (q.isEmpty) return [];
 
+    try {
+      final musicResults = await _searchYouTubeMusic(q);
+      if (musicResults.isNotEmpty) return musicResults;
+    } catch (_) {}
+
+    return _searchFilteredYouTube(q);
+  }
+
+  Future<List<TrackItem>> _searchYouTubeMusic(String q) async {
+    final body = jsonEncode({
+      'context': {
+        'client': {
+          'clientName': 'WEB_REMIX',
+          'clientVersion': _musicClientVersion,
+          'hl': 'en',
+          'gl': 'US',
+        },
+      },
+      'query': q,
+      'params': _musicSongsParams,
+    });
+
+    final res = await http
+        .post(
+          Uri.parse(_musicSearchEndpoint),
+          headers: {
+            'Content-Type': 'application/json',
+            'Origin': 'https://music.youtube.com',
+            'User-Agent': _browserUa,
+            'X-Youtube-Client-Name': '67',
+            'X-Youtube-Client-Version': _musicClientVersion,
+          },
+          body: body,
+        )
+        .timeout(_timeout);
+    if (res.statusCode != 200) {
+      throw Exception('YouTube Music search returned HTTP ${res.statusCode}');
+    }
+
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    _rememberVisitorData(
+      (data['responseContext'] as Map<String, dynamic>?)?['visitorData'] as String?,
+    );
+
+    final items = <Map<String, dynamic>>[];
+    _collectByKey(data, 'musicResponsiveListItemRenderer', items);
+
+    final seen = <String>{};
+    final results = <TrackItem>[];
+    for (final item in items) {
+      final id = _musicVideoId(item);
+      if (id == null || id.isEmpty || !seen.add(id)) continue;
+
+      final cols = (item['flexColumns'] as List<dynamic>? ?? [])
+          .map((c) => _text((c as Map?)?['musicResponsiveListItemFlexColumnRenderer']?['text']) ?? '')
+          .toList();
+
+      final title = cols.isNotEmpty && cols[0].isNotEmpty ? cols[0] : 'Untitled';
+      final subtitle = cols.length > 1 ? cols[1] : '';
+      final parts = subtitle.split(' • ').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+      final author = parts.isNotEmpty ? parts[0] : 'YouTube Music';
+
+      int durationSec = 0;
+      for (final p in parts.reversed) {
+        final parsed = _parseDuration(p);
+        if (parsed > 0) {
+          durationSec = parsed;
+          break;
+        }
+      }
+
+      results.add(
+        TrackItem(
+          id: id,
+          title: title,
+          author: author,
+          durationSec: durationSec,
+          thumbnailUrl: _musicThumbnailUrl(item, id),
+        ),
+      );
+      if (results.length >= 12) break;
+    }
+    return results;
+  }
+
+  Future<List<TrackItem>> _searchFilteredYouTube(String q) async {
     final body = jsonEncode({
       'context': {
         'client': {
@@ -87,20 +184,31 @@ class YouTubeService {
     final renderers = <Map<String, dynamic>>[];
     _collectVideoRenderers(data, renderers);
 
+    final allowNonMusic = _nonMusicPattern.hasMatch(q);
     final seen = <String>{};
     final results = <TrackItem>[];
     for (final v in renderers) {
       final id = v['videoId'] as String?;
       if (id == null || id.isEmpty || !seen.add(id)) continue;
+      final title = _text(v['title']) ?? 'Untitled';
+      final author = _text(v['longBylineText']) ??
+          _text(v['ownerText']) ??
+          _text(v['shortBylineText']) ??
+          'YouTube';
+      final durationSec = _parseDuration(_durationText(v));
+
+      // Eliminate Shorts (< 30s), livestreams (0s), and long non-music videos (> 15m).
+      if (durationSec < 30 || durationSec > 900) continue;
+      if (!allowNonMusic && (_nonMusicPattern.hasMatch(title) || _nonMusicPattern.hasMatch(author))) {
+        continue;
+      }
+
       results.add(
         TrackItem(
           id: id,
-          title: _text(v['title']) ?? 'Untitled',
-          author: _text(v['longBylineText']) ??
-              _text(v['ownerText']) ??
-              _text(v['shortBylineText']) ??
-              'YouTube',
-          durationSec: _parseDuration(_durationText(v)),
+          title: title,
+          author: author,
+          durationSec: durationSec,
           thumbnailUrl: _thumbnailUrl(v),
         ),
       );
@@ -362,6 +470,39 @@ class YouTubeService {
       seconds = seconds * 60 + v;
     }
     return seconds;
+  }
+
+  static void _collectByKey(dynamic node, String key, List<Map<String, dynamic>> out) {
+    if (node is Map) {
+      final hit = node[key];
+      if (hit is Map) out.add(Map<String, dynamic>.from(hit));
+      for (final value in node.values) {
+        if (value is Map || value is List) _collectByKey(value, key, out);
+      }
+    } else if (node is List) {
+      for (final value in node) {
+        if (value is Map || value is List) _collectByKey(value, key, out);
+      }
+    }
+  }
+
+  static String? _musicVideoId(Map<String, dynamic> item) {
+    final direct = (item['playlistItemData'] as Map?)?['videoId'] as String?;
+    if (direct != null && direct.isNotEmpty) return direct;
+    final overlay = item['overlay'] as Map?;
+    final watch = overlay?['musicItemThumbnailOverlayRenderer']?['content']
+        ?['musicPlayButtonRenderer']?['playNavigationEndpoint']?['watchEndpoint'];
+    if (watch is Map && watch['videoId'] is String) return watch['videoId'] as String;
+    return null;
+  }
+
+  static String _musicThumbnailUrl(Map<String, dynamic> item, String id) {
+    final thumbs = (item['thumbnail'] as Map?)?['musicThumbnailRenderer']?['thumbnail']?['thumbnails'];
+    if (thumbs is List && thumbs.isNotEmpty) {
+      final last = thumbs.last;
+      if (last is Map && last['url'] is String) return last['url'] as String;
+    }
+    return 'https://i.ytimg.com/vi/$id/hqdefault.jpg';
   }
 
   /// Largest available thumbnail URL.

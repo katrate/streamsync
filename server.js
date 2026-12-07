@@ -313,7 +313,7 @@ app.get('/api/search', async (req, res) => {
 
   try {
     const raw = await runYtDlp([
-      `ytsearch8:${q}`,
+      `ytsearch16:${q}`,
       '--dump-single-json',
       '--flat-playlist',
       '--no-warnings',
@@ -322,9 +322,21 @@ app.get('/api/search', async (req, res) => {
 
     const data = JSON.parse(raw);
     const entries = Array.isArray(data.entries) ? data.entries : [];
+    const nonMusicRe = /\b(shorts?|podcast|interview|reaction|reacts|tutorial|unboxing|gameplay|walkthrough|trailer|full\s*movie|highlights|vlog|episode|review|audiobook)\b/i;
+    const allowNonMusic = nonMusicRe.test(q);
 
     const results = entries
-      .filter((item) => item && item.id)
+      .filter((item) => {
+        if (!item || !item.id) return false;
+        const duration = Number(item.duration) || 0;
+        if (duration < 30 || duration > 900) return false;
+        const title = String(item.title || '');
+        const author = String(item.channel || item.uploader || '');
+        if (!allowNonMusic && (nonMusicRe.test(title) || nonMusicRe.test(author))) {
+          return false;
+        }
+        return true;
+      })
       .map((item) => {
         const thumb =
           (Array.isArray(item.thumbnails) && item.thumbnails.length > 0
@@ -332,15 +344,26 @@ app.get('/api/search', async (req, res) => {
             : null) || `https://i.ytimg.com/vi/${item.id}/hqdefault.jpg`;
 
         const duration = Number(item.duration) || 0;
+        const title = item.title || 'Untitled Track';
+        const author = item.channel || item.uploader || 'YouTube';
+        let score = 0;
+        if (/-\s*Topic$/i.test(author) || /VEVO/i.test(author)) score += 3;
+        if (/\b(official\s*(audio|music\s*video|lyric)|lyrics?)\b/i.test(title)) score += 2;
+        if (duration >= 90 && duration <= 420) score += 1;
+
         return {
           id: item.id,
-          title: item.title || 'Untitled Track',
-          author: item.channel || item.uploader || 'YouTube',
+          title,
+          author,
           duration,
           durationText: formatDuration(duration),
           thumbnail: thumb,
+          _score: score,
         };
-      });
+      })
+      .sort((a, b) => b._score - a._score)
+      .slice(0, 10)
+      .map(({ _score, ...rest }) => rest);
 
     res.json({ results });
   } catch (err) {
