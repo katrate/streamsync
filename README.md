@@ -24,6 +24,7 @@ One person queues and plays; everyone else listens in lockstep. Built on `yt-dlp
 4. Each client plays the same stream locally and stays synced to the host's position.
 
 ## Limitations
+- Windows and Andriod are working and tested but macOS/IOS arent tested due to the unavaiability of device *may have bugs/errors 
 - For windows download the v1.7 as there is a bug in v1.8 and i am working on it for the fix 
 - This is a personal project, not a polished product. Edge cases, mobile support, and abuse resistance are best-effort.
 - Streaming copyrighted material may be restricted by the source or by your local laws — use only what you're allowed to.
