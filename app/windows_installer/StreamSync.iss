@@ -17,7 +17,6 @@ AppVerName={#MyAppName} {#MyAppVersion}
 VersionInfoVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 CloseApplications=yes
-RestartApplications=yes
 DefaultDirName={autopf}\{#MyAppName}
 DisableProgramGroupPage=yes
 ; Install per-user so no UAC prompt appears and the streamsync:// protocol
@@ -50,4 +49,7 @@ Root: HKA; Subkey: "Software\Classes\streamsync"; ValueType: string; ValueName: 
 Root: HKA; Subkey: "Software\Classes\streamsync\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
+; The in-app updater installs silently and then quits, so the app has to come
+; back on its own once the files are in place.
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait; Check: WizardSilent

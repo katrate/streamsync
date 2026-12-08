@@ -79,8 +79,6 @@ Future<bool> installUpdate(String filePath) async {
         const [
           '/SILENT',
           '/SUPPRESSMSGBOXES',
-          '/CLOSEAPPLICATIONS',
-          '/RESTARTAPPLICATIONS',
           '/NORESTART',
         ],
         mode: ProcessStartMode.detached,
