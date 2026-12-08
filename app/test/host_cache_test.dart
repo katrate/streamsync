@@ -14,7 +14,7 @@ class _FakeYouTube extends YouTubeService {
   int resolveCalls = 0;
 
   @override
-  Future<String> resolveAudioUrl(String videoId) async {
+  Future<String> resolveAudioUrl(String videoId, {bool preferAac = false}) async {
     resolveCalls++;
     return '$origin/$videoId';
   }

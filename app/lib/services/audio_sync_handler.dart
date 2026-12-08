@@ -13,14 +13,34 @@ class AudioSyncHandler extends BaseAudioHandler with SeekHandler {
   void Function(String trackId)? onTrackEnded;
 
   String? _currentTrackId;
+  DateTime? _openedAt;
 
   AudioSyncHandler() {
     player.playbackEventStream.listen(_broadcastPlaybackState);
-    player.processingStateStream.listen((state) {
-      if (state == ProcessingState.completed && _currentTrackId != null) {
-        onTrackEnded?.call(_currentTrackId!);
-      }
-    });
+    player.processingStateStream.listen(_onProcessingState);
+  }
+
+  /// Advances the room only on a completion that could actually be one.
+  ///
+  /// A platform decoder that cannot play the stream reports `completed` about
+  /// a second after opening it — Windows Media Foundation without a working
+  /// AAC decoder does exactly that, with `position == duration` (which is why
+  /// the format picker hands Windows Opus). Treating that as the end would
+  /// skip the track for the whole room, so a completion inside the first few
+  /// seconds of a load is ignored; the drift ticker seeks back and resumes.
+  ///
+  /// The floor is safe even for a joiner who lands near the end of a track:
+  /// the server's own auto-advance moves the room on regardless.
+  void _onProcessingState(ProcessingState state) {
+    final trackId = _currentTrackId;
+    if (state != ProcessingState.completed || trackId == null) return;
+
+    final openedAt = _openedAt;
+    if (openedAt != null &&
+        DateTime.now().difference(openedAt) < const Duration(seconds: 3)) {
+      return;
+    }
+    onTrackEnded?.call(trackId);
   }
 
   void _broadcastPlaybackState(PlaybackEvent event) {
@@ -53,6 +73,7 @@ class AudioSyncHandler extends BaseAudioHandler with SeekHandler {
 
   Future<void> loadTrack(TrackItem track, String streamUrl, {Duration startPos = Duration.zero}) async {
     _currentTrackId = track.id;
+    _openedAt = null;
     mediaItem.add(MediaItem(
       id: track.id,
       title: track.title,
@@ -61,10 +82,14 @@ class AudioSyncHandler extends BaseAudioHandler with SeekHandler {
       artUri: track.thumbnailUrl.isNotEmpty ? Uri.tryParse(track.thumbnailUrl) : null,
     ));
     await player.setUrl(streamUrl, initialPosition: startPos);
+    // Measured from the moment the source is open and playable: a completion
+    // arriving sooner than this cannot be a real end (see _onProcessingState).
+    _openedAt = DateTime.now();
   }
 
   Future<void> clearTrack() async {
     _currentTrackId = null;
+    _openedAt = null;
     await player.stop();
     mediaItem.add(null);
   }

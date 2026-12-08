@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../models/track.dart';
@@ -221,9 +222,22 @@ class YouTubeService {
   ///
   /// Uses the VISIONOS InnerTube client: no signature deciphering, no PoToken,
   /// and its stream URLs accept open-ended byte ranges (required by the
-  /// Windows Media Foundation player). Prefers m4a (audio/mp4).
-  Future<String> resolveAudioUrl(String videoId) async {
-    final cached = _cache[videoId];
+  /// Windows Media Foundation player).
+  ///
+  /// Prefers m4a (audio/mp4) by default, because that is what every phone and
+  /// macOS decodes natively. Windows is the exception: some machines have no
+  /// working Media Foundation AAC decoder, and the WinRT player then opens the
+  /// stream, reports the right duration and jumps straight to the end
+  /// (position == duration) without playing a single sample — the song
+  /// "finishes" in about a second. Opus-in-WebM does not depend on the AAC
+  /// decoder and plays normally there, so Windows is served Opus.
+  ///
+  /// [preferAac] forces m4a even on Windows, for bytes that will be played by
+  /// other devices rather than this one (the room relay, the LAN proxy):
+  /// iOS has no WebM support.
+  Future<String> resolveAudioUrl(String videoId, {bool preferAac = false}) async {
+    final cacheKey = preferAac ? 'aac:$videoId' : videoId;
+    final cached = _cache[cacheKey];
     if (cached != null && cached.expiresAt.isAfter(DateTime.now())) {
       return cached.url;
     }
@@ -281,16 +295,30 @@ class YouTubeService {
       throw Exception('No playable audio stream found for $videoId');
     }
 
-    // Prefer mp4/m4a for universal iOS & Android compatibility
-    final mp4 = audio
+    // A Windows device must not be handed AAC (see the doc comment above).
+    final aac = audio
         .where((f) => (f['mimeType'] as String? ?? '').startsWith('audio/mp4'))
         .toList();
-    final pool = mp4.isNotEmpty ? mp4 : audio;
+    final opus = audio
+        .where((f) => (f['mimeType'] as String? ?? '').contains('opus'))
+        .toList();
+    final wantOpus = !preferAac &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.windows;
+
+    final List<Map<String, dynamic>> pool;
+    if (wantOpus && opus.isNotEmpty) {
+      pool = opus;
+    } else if (aac.isNotEmpty) {
+      pool = aac;
+    } else {
+      pool = audio;
+    }
     pool.sort((a, b) => ((b['bitrate'] as num?) ?? 0)
         .compareTo((a['bitrate'] as num?) ?? 0));
     final url = pool.first['url'] as String;
 
-    _cache[videoId] = _CachedStream(
+    _cache[cacheKey] = _CachedStream(
       url,
       DateTime.now().add(_cacheTtl),
     );

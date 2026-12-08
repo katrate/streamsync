@@ -5,7 +5,7 @@
 ; Also registers the streamsync:// protocol so invite links open the app.
 
 #define MyAppName "StreamSync"
-#define MyAppVersion "1.8.0"
+#define MyAppVersion "1.8.1"
 #define MyAppPublisher "StreamSync"
 #define MyAppExeName "StreamSync.exe"
 
@@ -50,4 +50,4 @@ Root: HKA; Subkey: "Software\Classes\streamsync"; ValueType: string; ValueName: 
 Root: HKA; Subkey: "Software\Classes\streamsync\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall

@@ -1,14 +1,19 @@
 import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'update_downloader_stub.dart' if (dart.library.io) 'update_downloader_io.dart';
+
+import 'update_downloader_stub.dart'
+    if (dart.library.io) 'update_downloader_io.dart';
 
 class AppUpdateInfo {
   final String versionTag;
   final String releaseUrl;
   final String? assetName;
   final String? assetDownloadUrl;
+  final int? assetSize;
   final String? localFilePath;
 
   const AppUpdateInfo({
@@ -16,20 +21,60 @@ class AppUpdateInfo {
     required this.releaseUrl,
     this.assetName,
     this.assetDownloadUrl,
+    this.assetSize,
     this.localFilePath,
   });
+
+  AppUpdateInfo copyWith({String? localFilePath}) => AppUpdateInfo(
+        versionTag: versionTag,
+        releaseUrl: releaseUrl,
+        assetName: assetName,
+        assetDownloadUrl: assetDownloadUrl,
+        assetSize: assetSize,
+        localFilePath: localFilePath ?? this.localFilePath,
+      );
 }
 
 class UpdateService extends ChangeNotifier {
-  static const String currentVersion = '1.7.1';
+  /// Only used before [init] has read the installed build's version, and on a
+  /// platform where package_info_plus cannot report it. Keep in step with
+  /// pubspec's `version:`.
+  static const String fallbackVersion = '1.8.1';
+
   static const String latestApiUrl =
       'https://api.github.com/repos/katrate/streamsync/releases/latest';
 
   AppUpdateInfo? _availableUpdate;
   bool _isChecking = false;
+  bool _isInstalling = false;
+  bool _initialized = false;
+  String _currentVersion = fallbackVersion;
+  String? _status;
+  double? _downloadProgress;
 
   AppUpdateInfo? get availableUpdate => _availableUpdate;
   bool get isChecking => _isChecking;
+  bool get isInstalling => _isInstalling;
+  String get currentVersion => _currentVersion;
+  String? get status => _status;
+  double? get downloadProgress => _downloadProgress;
+
+  /// Reads the version of the *running* build.
+  ///
+  /// This is what stops an already-updated app from offering the same update
+  /// again: the old build hardcoded the version it was written for.
+  Future<void> init() async {
+    if (_initialized) return;
+    _initialized = true;
+    try {
+      final package = await PackageInfo.fromPlatform();
+      final version = package.version.trim();
+      if (version.isNotEmpty) _currentVersion = version;
+    } catch (_) {
+      // Keep the fallback; the check below still works against it.
+    }
+    await checkForUpdatesInBackground();
+  }
 
   static List<int> _parseVersion(String tag) {
     final clean = tag.trim().toLowerCase().replaceFirst(RegExp(r'^v'), '');
@@ -52,15 +97,17 @@ class UpdateService extends ChangeNotifier {
     return false;
   }
 
+  /// Release asset this build can install. Must match what the release
+  /// workflow uploads (see .github/workflows/build-apps.yml).
   String? _expectedAssetName() {
     if (kIsWeb) return null;
     switch (defaultTargetPlatform) {
       case TargetPlatform.android:
         return 'StreamSync-Android.apk';
       case TargetPlatform.windows:
-        return 'StreamSync-Windows.zip';
+        return 'StreamSync-Windows-Setup.exe';
       case TargetPlatform.macOS:
-        return 'StreamSync-macOS.zip';
+        return 'StreamSync-macOS.dmg';
       case TargetPlatform.iOS:
         return 'StreamSync-iOS.ipa';
       default:
@@ -69,7 +116,7 @@ class UpdateService extends ChangeNotifier {
   }
 
   Future<void> checkForUpdatesInBackground() async {
-    if (_isChecking || kIsWeb) return;
+    if (_isChecking || _isInstalling || kIsWeb) return;
     _isChecking = true;
     try {
       final res = await http
@@ -83,11 +130,12 @@ class UpdateService extends ChangeNotifier {
       final data = jsonDecode(res.body) as Map<String, dynamic>;
       final tag = (data['tag_name'] as String? ?? '').trim();
       final htmlUrl = (data['html_url'] as String? ?? '').trim();
-      if (tag.isEmpty || !isNewerVersion(tag, currentVersion)) return;
+      if (tag.isEmpty || !isNewerVersion(tag, _currentVersion)) return;
 
       final wantedName = _expectedAssetName();
       String? downloadUrl;
       String? matchedName;
+      int? assetSize;
       final assets = data['assets'] as List<dynamic>? ?? [];
       for (final item in assets) {
         if (item is Map) {
@@ -95,14 +143,21 @@ class UpdateService extends ChangeNotifier {
           if (wantedName != null && name == wantedName) {
             matchedName = name;
             downloadUrl = item['browser_download_url'] as String?;
+            assetSize = (item['size'] as num?)?.toInt();
             break;
           }
         }
       }
 
+      // Download eagerly so the Update button only has to install. A failure
+      // here is not fatal: installOrOpenUpdate() retries before giving up.
       String? localPath;
       if (downloadUrl != null && matchedName != null) {
-        localPath = await downloadUpdateAsset(downloadUrl, matchedName);
+        localPath = await downloadUpdateAsset(
+          downloadUrl,
+          matchedName,
+          expectedBytes: assetSize,
+        );
       }
 
       _availableUpdate = AppUpdateInfo(
@@ -110,8 +165,10 @@ class UpdateService extends ChangeNotifier {
         releaseUrl: htmlUrl,
         assetName: matchedName,
         assetDownloadUrl: downloadUrl,
+        assetSize: assetSize,
         localFilePath: localPath,
       );
+      _status = null;
       notifyListeners();
     } catch (_) {
       // Silent in background
@@ -120,18 +177,74 @@ class UpdateService extends ChangeNotifier {
     }
   }
 
+  /// Downloads (if needed), installs and relaunches — one button, no file
+  /// handling by the user.
   Future<void> installOrOpenUpdate() async {
     final info = _availableUpdate;
-    if (info == null) return;
+    if (info == null || _isInstalling) return;
 
-    if (info.localFilePath != null) {
-      final opened = await openDownloadedUpdate(info.localFilePath!);
-      if (opened) return;
-    }
+    _isInstalling = true;
+    _status = 'Preparing update…';
+    _downloadProgress = null;
+    notifyListeners();
 
-    final url = info.assetDownloadUrl ?? info.releaseUrl;
-    if (url.isNotEmpty) {
-      await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+    try {
+      var path = info.localFilePath;
+      if (path == null && info.assetDownloadUrl != null && info.assetName != null) {
+        _status = 'Downloading ${info.assetName}…';
+        notifyListeners();
+        path = await downloadUpdateAsset(
+          info.assetDownloadUrl!,
+          info.assetName!,
+          expectedBytes: info.assetSize,
+          onProgress: (progress) {
+            _downloadProgress = progress;
+            notifyListeners();
+          },
+        );
+        if (path != null) {
+          _availableUpdate = info.copyWith(localFilePath: path);
+        }
+      }
+
+      if (path == null) {
+        _status = 'Download failed — opening the release page…';
+        notifyListeners();
+        await launchUrl(
+          Uri.parse(info.releaseUrl),
+          mode: LaunchMode.externalApplication,
+        );
+        return;
+      }
+
+      _status = switch (defaultTargetPlatform) {
+        TargetPlatform.windows => 'Installing… StreamSync will restart.',
+        TargetPlatform.macOS => 'Opening the installer…',
+        TargetPlatform.android => 'Opening the download…',
+        _ => 'Opening the release page…',
+      };
+      _downloadProgress = null;
+      notifyListeners();
+
+      final started = await installUpdate(path);
+      if (!started) {
+        await launchUrl(
+          Uri.parse(info.releaseUrl),
+          mode: LaunchMode.externalApplication,
+        );
+      }
+    } catch (_) {
+      _status = 'Update failed — opening the release page…';
+      notifyListeners();
+      try {
+        await launchUrl(
+          Uri.parse(info.releaseUrl),
+          mode: LaunchMode.externalApplication,
+        );
+      } catch (_) {}
+    } finally {
+      _isInstalling = false;
+      notifyListeners();
     }
   }
 }

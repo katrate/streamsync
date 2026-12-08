@@ -1193,15 +1193,17 @@ wss.on('connection', (ws, req) => {
         break;
       }
       case 'track_ended': {
-        // Guard against duplicate track_ended from multiple clients
-        if (
-          room.currentTrack &&
-          msg.trackId === room.currentTrack.id &&
-          room.isPlaying &&
-          Date.now() - room.updatedAt > 2000
-        ) {
-          advanceRoomTrack(room, 'Auto-advance');
-        }
+        // Guard against duplicate track_ended from multiple clients, and
+        // against a device whose decoder "finishes" the stream instantly:
+        // only advance when the room has actually reached the end of the
+        // track this client is reporting on.
+        if (!room.currentTrack || msg.trackId !== room.currentTrack.id || !room.isPlaying) break;
+        const duration = room.currentTrack.duration;
+        const atEnd =
+          duration > 0
+            ? getLivePosition(room) >= duration - 4
+            : Date.now() - room.updatedAt > 2000;
+        if (atEnd) advanceRoomTrack(room, 'Auto-advance');
         break;
       }
     }

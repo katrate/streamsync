@@ -159,6 +159,9 @@ class _LobbyScreenState extends State<LobbyScreen> {
                     builder: (context, _) {
                       final info = updateService.availableUpdate;
                       if (info == null) return const SizedBox.shrink();
+                      final busy = updateService.isInstalling;
+                      final status = updateService.status;
+                      final progress = updateService.downloadProgress;
                       return Container(
                         margin: const EdgeInsets.only(bottom: 14),
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -176,25 +179,46 @@ class _LobbyScreenState extends State<LobbyScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    'Update available (${info.versionTag})',
+                                    busy
+                                        ? 'Updating to ${info.versionTag}'
+                                        : 'Update available (${info.versionTag})',
                                     style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
                                   ),
                                   Text(
-                                    info.localFilePath != null
-                                        ? 'Downloaded and ready to install'
-                                        : 'New release ready on GitHub',
+                                    status ??
+                                        (info.localFilePath != null
+                                            ? 'Downloaded and ready to install'
+                                            : 'New release ready on GitHub'),
                                     style: const TextStyle(fontSize: 11.5, color: Color(0xFFA3A3A3)),
                                   ),
+                                  if (progress != null) ...[
+                                    const SizedBox(height: 6),
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(3),
+                                      child: LinearProgressIndicator(
+                                        value: progress,
+                                        minHeight: 3,
+                                        backgroundColor: Colors.white12,
+                                      ),
+                                    ),
+                                  ],
                                 ],
                               ),
                             ),
+                            const SizedBox(width: 8),
                             ElevatedButton(
-                              onPressed: updateService.installOrOpenUpdate,
+                              onPressed: busy ? null : updateService.installOrOpenUpdate,
                               style: ElevatedButton.styleFrom(
                                 padding: const EdgeInsets.symmetric(horizontal: 12),
                                 minimumSize: const Size(0, 34),
                               ),
-                              child: const Text('Update', style: TextStyle(fontSize: 12)),
+                              child: busy
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(strokeWidth: 2),
+                                    )
+                                  : const Text('Update', style: TextStyle(fontSize: 12)),
                             ),
                           ],
                         ),

@@ -267,7 +267,10 @@ class HostServer {
     final client = HttpClient();
     cache.client = client;
     try {
-      final streamUrl = await _youtubeService!.resolveAudioUrl(cache.videoId);
+      // The LAN proxy feeds every other device in the room, so it stays on
+      // AAC even when the host is Windows (iOS cannot play WebM).
+      final streamUrl =
+          await _youtubeService!.resolveAudioUrl(cache.videoId, preferAac: true);
       final upstreamReq = await client.getUrl(Uri.parse(streamUrl));
       upstreamReq.headers.set(HttpHeaders.rangeHeader, 'bytes=0-');
       final upstreamRes = await upstreamReq.close();
@@ -383,7 +386,8 @@ class HostServer {
   Future<void> _liveProxy(HttpRequest req, String videoId, String? range) async {
     final client = HttpClient();
     try {
-      final streamUrl = await _youtubeService!.resolveAudioUrl(videoId);
+      final streamUrl =
+          await _youtubeService!.resolveAudioUrl(videoId, preferAac: true);
       final upstreamReq = await client.getUrl(Uri.parse(streamUrl));
       if (range != null) {
         upstreamReq.headers.set(HttpHeaders.rangeHeader, range);

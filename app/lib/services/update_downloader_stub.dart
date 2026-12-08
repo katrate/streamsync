@@ -1,7 +1,12 @@
-Future<String?> downloadUpdateAsset(String url, String fileName) async {
+Future<String?> downloadUpdateAsset(
+  String url,
+  String fileName, {
+  int? expectedBytes,
+  void Function(double progress)? onProgress,
+}) async {
   return null;
 }
 
-Future<bool> openDownloadedUpdate(String filePath) async {
+Future<bool> installUpdate(String filePath) async {
   return false;
 }

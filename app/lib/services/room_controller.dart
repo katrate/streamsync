@@ -111,7 +111,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     }
     _displayName = prefs.getString('streamsync_name') ?? 'Listener';
     notifyListeners();
-    updateService.checkForUpdatesInBackground();
+    updateService.init();
   }
 
   void _bindAudioCallbacks() {
@@ -363,7 +363,20 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     if (!audioHandler.player.playing) {
-      unawaited(audioHandler.ensurePlaying());
+      // A player parked at the end of the stream — a decoder that could not
+      // play it reports `completed` instantly — has to be moved back before it
+      // will start, otherwise ensurePlaying() has nothing to resume.
+      final expected = _expectedPositionSec(state);
+      final current = audioHandler.player.position.inMilliseconds / 1000.0;
+      if ((expected - current).abs() > 1.5) {
+        unawaited(
+          audioHandler
+              .localSeek(Duration(milliseconds: (expected * 1000).round()))
+              .then((_) => audioHandler.ensurePlaying()),
+        );
+      } else {
+        unawaited(audioHandler.ensurePlaying());
+      }
       return;
     }
 
@@ -628,9 +641,27 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  /// Windows has to resolve the current track itself.
+  ///
+  /// The room relay and the LAN proxy carry whatever m4a (AAC) the host
+  /// uploaded, and a Windows machine without a working Media Foundation AAC
+  /// decoder jumps to the end of an AAC stream ~1s after opening it. Resolving
+  /// here selects Opus/WebM instead (see [YouTubeService.resolveAudioUrl]).
+  bool get _mustResolveLocally =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+
   /// Where this device should open the current track from — or null while the
   /// room's host is still uploading it, meaning the caller should wait.
   Future<String?> _playUrlFor(RoomState state, TrackItem track) async {
+    if (_mustResolveLocally) {
+      try {
+        return await youtubeService.resolveAudioUrl(track.id);
+      } catch (_) {
+        // Fall through: a relay that may not decode still beats silence when
+        // YouTube itself is unreachable from this device.
+      }
+    }
+
     if (!_isServerRoom) {
       // Local room: everyone (the host included) plays out of the host's own
       // proxy, which resolves YouTube exactly once per track.
@@ -681,7 +712,11 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     try {
-      final streamUrl = await youtubeService.resolveAudioUrl(track.id);
+      // The relay's bytes are played by every other device in the room (iOS
+      // has no WebM support), so upload AAC even when this device is Windows
+      // and plays Opus locally.
+      final streamUrl =
+          await youtubeService.resolveAudioUrl(track.id, preferAac: true);
       final client = http.Client();
       try {
         final request = http.Request('GET', Uri.parse(streamUrl));
