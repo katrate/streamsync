@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0B0D13">
 <title>StreamSync</title>
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -14,7 +16,7 @@
     background: #0B0D13; color: #E7ECF5; padding: 24px;
   }
   main { width: 100%; max-width: 420px; text-align: center; }
-  .logo { font-size: 44px; line-height: 1; }
+  .logo { width: 88px; height: 88px; display: block; margin: 0 auto 4px; }
   h1 { font-size: 26px; margin: 10px 0 6px; letter-spacing: .5px; }
   p { color: #94A0B8; font-size: 15px; line-height: 1.5; margin: 8px 0; }
   .code { color: #fff; font-weight: 800; letter-spacing: 3px; font-size: 20px; }
@@ -31,7 +33,7 @@
 </head>
 <body>
 <main>
-  <div class="logo">&#127925;</div>
+  <img class="logo" src="/logo.png" alt="StreamSync">
   <h1>StreamSync</h1>
   <p id="status">Loading&hellip;</p>
   <p class="code" id="roomCode" hidden></p>

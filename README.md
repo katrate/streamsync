@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="app/assets/branding/logo.png" width="120" alt="StreamSync logo">
+</p>
+
 # streamsync
 
 Synchronized group music player.

@@ -245,7 +245,14 @@ class _LobbyScreenState extends State<LobbyScreen> {
                                 borderRadius: BorderRadius.circular(14),
                                 color: Colors.white,
                               ),
-                              child: const Icon(Icons.music_note_rounded, color: Colors.black, size: 26),
+                              child: Padding(
+                                padding: const EdgeInsets.all(5),
+                                child: Image.asset(
+                                  'assets/branding/logo.png',
+                                  fit: BoxFit.contain,
+                                  semanticLabel: 'StreamSync',
+                                ),
+                              ),
                             ),
                             const SizedBox(width: 14),
                             const Expanded(
