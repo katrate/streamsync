@@ -39,7 +39,7 @@ class UpdateService extends ChangeNotifier {
   /// Only used before [init] has read the installed build's version, and on a
   /// platform where package_info_plus cannot report it. Keep in step with
   /// pubspec's `version:`.
-  static const String fallbackVersion = '1.8.1';
+  static const String fallbackVersion = '1.9.0';
 
   static const String latestApiUrl =
       'https://api.github.com/repos/katrate/streamsync/releases/latest';
