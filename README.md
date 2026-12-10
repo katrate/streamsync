@@ -29,6 +29,5 @@ One person queues and plays; everyone else listens in lockstep. Built on `yt-dlp
 
 ## Limitations
 - Windows and Android are working and tested, but macOS/iOS aren't tested yet due to the unavailability of devices — they may have bugs/errors.
-- On Windows, install v1.9.1 or later. v1.8 had a playback bug on some machines and an updater that kept offering the same release; v1.9 fixed both. v1.9.1 fixes Local Wi-Fi rooms (hotspot address detection, codes reset on recreate) and makes Leave delete the room everywhere. If you're on an older build, install v1.9.1 once manually — updates after that are one click.
 - This is a personal project, not a polished product. Edge cases, mobile support, and abuse resistance are best-effort.
 - Streaming copyrighted material may be restricted by the source or by your local laws — use only what you're allowed to.
