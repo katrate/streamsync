@@ -35,6 +35,23 @@ void main() {
       expect(endpoint?.port, 54321);
     });
 
+    test('recovers a port code when the dash was typed as a space', () {
+      final code = RoomCodeCodec.encode('192.168.1.42', port: 54321);
+      final spaced = code.replaceAll('-', ' ');
+
+      final endpoint = RoomCodeCodec.decode(spaced);
+      expect(endpoint?.ip, '192.168.1.42');
+      expect(endpoint?.port, 54321);
+    });
+
+    test('accepts the code copied with the ROOM header label', () {
+      final code = RoomCodeCodec.encode('192.168.1.42', port: 54321);
+
+      final endpoint = RoomCodeCodec.decode('ROOM $code');
+      expect(endpoint?.ip, '192.168.1.42');
+      expect(endpoint?.port, 54321);
+    });
+
     test('raw IP and IP:PORT still decode', () {
       expect(RoomCodeCodec.decode('192.168.1.42')?.port, RoomCodeCodec.defaultPort);
       expect(RoomCodeCodec.decode('192.168.1.42:9000')?.port, 9000);

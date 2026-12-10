@@ -49,7 +49,7 @@ class RoomCodeCodec {
 
   /// Decodes a room code (or raw "IP" / "IP:PORT") back to HostEndpoint.
   static HostEndpoint? decode(String input) {
-    final trimmed = input.trim().toUpperCase();
+    final trimmed = normalize(input);
     if (trimmed.isEmpty) return null;
 
     if (trimmed.contains('.')) {
@@ -61,14 +61,26 @@ class RoomCodeCodec {
     }
 
     final parts = trimmed.split('-');
-    final ipVal = int.tryParse(parts[0], radix: 36);
+    var ipCode = parts[0];
+    var port = parts.length > 1 ? int.tryParse(parts[1], radix: 36) : null;
+
+    // A port-bearing code whose dash was typed as a space (or left out)
+    // arrives merged: the IP part is always padded to 7 base36 characters.
+    if (parts.length == 1 && ipCode.length > 7) {
+      final possiblePort = int.tryParse(ipCode.substring(7), radix: 36);
+      if (possiblePort != null && possiblePort > 0 && possiblePort <= 65535) {
+        port = possiblePort;
+        ipCode = ipCode.substring(0, 7);
+      }
+    }
+
+    final ipVal = int.tryParse(ipCode, radix: 36);
     if (ipVal == null || ipVal < 0 || ipVal > 0xFFFFFFFF) return null;
 
-    final port = parts.length > 1 ? (int.tryParse(parts[1], radix: 36) ?? defaultPort) : defaultPort;
     final b1 = (ipVal >> 24) & 0xFF;
     final b2 = (ipVal >> 16) & 0xFF;
     final b3 = (ipVal >> 8) & 0xFF;
     final b4 = ipVal & 0xFF;
-    return HostEndpoint('$b1.$b2.$b3.$b4', port);
+    return HostEndpoint('$b1.$b2.$b3.$b4', port ?? defaultPort);
   }
 }
