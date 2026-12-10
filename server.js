@@ -1047,6 +1047,9 @@ wss.on('connection', (ws, req) => {
       const existing = room.members.get(clientId);
       let notice = null;
       if (existing) {
+        // A ghost slot in this room must not keep the socket attached to a
+        // different room it was in a moment ago.
+        if (ws.roomCode && ws.roomCode !== code) detachSocketFromRoom(ws);
         if (existing.disconnectTimer) clearTimeout(existing.disconnectTimer);
         if (existing.ws && existing.ws !== ws && existing.ws.readyState === WebSocket.OPEN) {
           existing.ws.close(4000, 'Replaced by new connection');
