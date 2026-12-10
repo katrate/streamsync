@@ -18,7 +18,7 @@ class RoomCodeCodec {
   }
 
   /// Encodes an IPv4 address + port into a short uppercase room code.
-  /// Standard port (8765) produces a 7-char Base36 code (e.g., 192.168.1.42 -> 1HJ8H22).
+  /// Standard port (8765) produces a 7-char Base36 code (e.g., 192.168.1.42 -> 1HGE14A).
   static String encode(String ip, {int port = defaultPort}) {
     final parts = ip.split('.');
     if (parts.length != 4) return '$ip:$port';

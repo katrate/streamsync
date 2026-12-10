@@ -49,6 +49,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   int _reconnectAttempts = 0;
 
   bool _isConnected = false;
+  bool _isLeavingSession = false;
   bool _isLoadingAudio = false;
   bool _pinPromptNeeded = false;
   String? _pinError;
@@ -157,6 +158,9 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<bool> createRoom(String name, {bool useCloud = true, String? pin}) async {
+    if (_activeCode != null || _channel != null) {
+      await leaveRoom();
+    }
     await setDisplayName(name);
     _resetRoomSession();
     _errorMessage = null;
@@ -208,6 +212,9 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<bool> joinRoom(String codeOrIp, String name, {String? pin}) async {
+    if (_activeCode != null || _channel != null) {
+      await leaveRoom();
+    }
     await setDisplayName(name);
     _resetRoomSession();
     _errorMessage = null;
@@ -321,6 +328,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   void _onSocketClosed() {
     _isConnected = false;
     notifyListeners();
+    if (_isLeavingSession) return;
     if (!isInRoom) return;
 
     final delaySec = min(pow(1.6, _reconnectAttempts).round(), 10);
@@ -800,6 +808,8 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   // and so the new room's track always gets loaded instead of being assumed
   // to already be on screen.
   void _resetRoomSession() {
+    _roomState = null;
+    _notice = null;
     _searchResults = [];
     _isSearching = false;
     _searchError = null;
@@ -923,7 +933,18 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> leaveRoom() async {
-    _send({'type': 'leave_room'});
+    final sub = _wsSub;
+    final channel = _channel;
+    _wsSub = null;
+    _channel = null;
+    _isLeavingSession = true;
+
+    // Tell the server before the socket goes away. An explicit leave deletes
+    // the room immediately; a socket that just drops only has a grace timer.
+    try {
+      channel?.sink.add(jsonEncode({'type': 'leave_room'}));
+    } catch (_) {}
+
     _reconnectTimer?.cancel();
     _pingTimer?.cancel();
     _driftTimer?.cancel();
@@ -937,21 +958,39 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
       _rateNudged = false;
       unawaited(audioHandler.setRate(1.0));
     }
-    await _wsSub?.cancel();
-    await _channel?.sink.close();
-    _channel = null;
+
+    // Clear everything the room owned right away, so the lobby never shows a
+    // previous room's code, track, queue or error while the socket closes.
     _activeCode = null;
     _activeEndpoint = null;
     _selfPublicId = null;
     _roomState = null;
+    _notice = null;
+    _errorMessage = null;
+    _pinPromptNeeded = false;
+    _pinError = null;
+    _pendingPin = null;
+    _pendingCreateOrJoin = null;
+    _clockOffsetMs = 0;
+    _bestRttMs = 999999;
     _loadedTrackId = null;
     _isConnected = false;
     _resetRoomSession();
+    notifyListeners();
+
+    // Give the leave frame a moment to reach the server before closing.
+    if (channel != null) {
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await sub?.cancel();
+      await channel.sink.close();
+    }
+
     await audioHandler.clearTrack();
     if (_isHost) {
       await hostServer.stop();
       _isHost = false;
     }
+    _isLeavingSession = false;
     notifyListeners();
   }
 

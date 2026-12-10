@@ -59,16 +59,72 @@ class YouTubeService {
 
   /// Search YouTube Music (Songs only) first, falling back to filtered YouTube
   /// search if YouTube Music returns nothing.
+  ///
+  /// When both come back empty, the query is likely misspelled. YouTube's
+  /// autocomplete is asked for the corrected spelling ("taylr swft" →
+  /// "taylor swift") and the search is retried once with it.
   Future<List<TrackItem>> search(String query) async {
     final q = query.trim();
     if (q.isEmpty) return [];
 
+    final direct = await _searchOnce(q);
+    if (direct.isNotEmpty) return direct;
+
+    final corrected = await _suggestedQuery(q);
+    if (corrected == null) return direct;
+
+    try {
+      final retried = await _searchOnce(corrected);
+      if (retried.isNotEmpty) return retried;
+    } catch (_) {}
+    return direct;
+  }
+
+  Future<List<TrackItem>> _searchOnce(String q) async {
     try {
       final musicResults = await _searchYouTubeMusic(q);
       if (musicResults.isNotEmpty) return musicResults;
     } catch (_) {}
 
     return _searchFilteredYouTube(q);
+  }
+
+  /// Asks YouTube's autocomplete endpoint for a spelling correction.
+  ///
+  /// It answers with a JSONP-free array: `[query, [suggestions...], ...]`.
+  Future<String?> _suggestedQuery(String q) async {
+    try {
+      final uri = Uri.parse(
+        'https://suggestqueries.google.com/complete/search'
+        '?client=firefox&ds=yt&hl=en&q=${Uri.encodeQueryComponent(q)}',
+      );
+      final res = await http.get(uri).timeout(_timeout);
+      if (res.statusCode != 200) return null;
+      return correctedQueryFromSuggestions(res.body, q);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Picks the first suggestion that differs from what was typed.
+  @visibleForTesting
+  static String? correctedQueryFromSuggestions(String body, String original) {
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is! List || decoded.length < 2) return null;
+      final suggestions = decoded[1];
+      if (suggestions is! List) return null;
+
+      final typed = original.trim().toLowerCase();
+      for (final entry in suggestions) {
+        final candidate = entry is List && entry.isNotEmpty ? entry.first : entry;
+        if (candidate is! String) continue;
+        final value = candidate.trim();
+        if (value.isEmpty || value.toLowerCase() == typed) continue;
+        return value;
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<List<TrackItem>> _searchYouTubeMusic(String q) async {

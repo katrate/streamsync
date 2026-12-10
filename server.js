@@ -301,6 +301,82 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, ytDlpReady: Boolean(ytDlpCmd), serverTime: Date.now() });
 });
 
+const NON_MUSIC_RE = /\b(shorts?|podcast|interview|reaction|reacts|tutorial|unboxing|gameplay|walkthrough|trailer|full\s*movie|highlights|vlog|episode|review|audiobook)\b/i;
+
+async function searchTracks(q) {
+  const raw = await runYtDlp([
+    `ytsearch16:${q}`,
+    '--dump-single-json',
+    '--flat-playlist',
+    '--no-warnings',
+    '--skip-download',
+  ]);
+
+  const data = JSON.parse(raw);
+  const entries = Array.isArray(data.entries) ? data.entries : [];
+  const allowNonMusic = NON_MUSIC_RE.test(q);
+
+  return entries
+    .filter((item) => {
+      if (!item || !item.id) return false;
+      const duration = Number(item.duration) || 0;
+      if (duration < 30 || duration > 900) return false;
+      const title = String(item.title || '');
+      const author = String(item.channel || item.uploader || '');
+      if (!allowNonMusic && (NON_MUSIC_RE.test(title) || NON_MUSIC_RE.test(author))) {
+        return false;
+      }
+      return true;
+    })
+    .map((item) => {
+      const thumb =
+        (Array.isArray(item.thumbnails) && item.thumbnails.length > 0
+          ? item.thumbnails[item.thumbnails.length - 1].url
+          : null) || `https://i.ytimg.com/vi/${item.id}/hqdefault.jpg`;
+
+      const duration = Number(item.duration) || 0;
+      const title = item.title || 'Untitled Track';
+      const author = item.channel || item.uploader || 'YouTube';
+      let score = 0;
+      if (/-\s*Topic$/i.test(author) || /VEVO/i.test(author)) score += 3;
+      if (/\b(official\s*(audio|music\s*video|lyric)|lyrics?)\b/i.test(title)) score += 2;
+      if (duration >= 90 && duration <= 420) score += 1;
+
+      return {
+        id: item.id,
+        title,
+        author,
+        duration,
+        durationText: formatDuration(duration),
+        thumbnail: thumb,
+        _score: score,
+      };
+    })
+    .sort((a, b) => b._score - a._score)
+    .slice(0, 10)
+    .map(({ _score, ...rest }) => rest);
+}
+
+/// Asks YouTube's autocomplete for a spelling correction, mirroring the app's
+/// `_suggestedQuery`. Used to retry a search that came back empty.
+async function suggestCorrectedQuery(q) {
+  try {
+    const url =
+      'https://suggestqueries.google.com/complete/search' +
+      `?client=firefox&ds=yt&hl=en&q=${encodeURIComponent(q)}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(4000) });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const suggestions = Array.isArray(data) && Array.isArray(data[1]) ? data[1] : [];
+    const typed = q.trim().toLowerCase();
+    for (const entry of suggestions) {
+      const value = typeof entry === 'string' ? entry.trim() : '';
+      if (value && value.toLowerCase() !== typed) return value;
+    }
+  } catch (_) {}
+  return null;
+}
+
 app.get('/api/search', async (req, res) => {
   const ip = getClientIp(req);
   if (!checkRateLimit(`search:${ip}`, 20, 60 * 1000)) {
@@ -312,59 +388,16 @@ app.get('/api/search', async (req, res) => {
   }
 
   try {
-    const raw = await runYtDlp([
-      `ytsearch16:${q}`,
-      '--dump-single-json',
-      '--flat-playlist',
-      '--no-warnings',
-      '--skip-download',
-    ]);
-
-    const data = JSON.parse(raw);
-    const entries = Array.isArray(data.entries) ? data.entries : [];
-    const nonMusicRe = /\b(shorts?|podcast|interview|reaction|reacts|tutorial|unboxing|gameplay|walkthrough|trailer|full\s*movie|highlights|vlog|episode|review|audiobook)\b/i;
-    const allowNonMusic = nonMusicRe.test(q);
-
-    const results = entries
-      .filter((item) => {
-        if (!item || !item.id) return false;
-        const duration = Number(item.duration) || 0;
-        if (duration < 30 || duration > 900) return false;
-        const title = String(item.title || '');
-        const author = String(item.channel || item.uploader || '');
-        if (!allowNonMusic && (nonMusicRe.test(title) || nonMusicRe.test(author))) {
-          return false;
-        }
-        return true;
-      })
-      .map((item) => {
-        const thumb =
-          (Array.isArray(item.thumbnails) && item.thumbnails.length > 0
-            ? item.thumbnails[item.thumbnails.length - 1].url
-            : null) || `https://i.ytimg.com/vi/${item.id}/hqdefault.jpg`;
-
-        const duration = Number(item.duration) || 0;
-        const title = item.title || 'Untitled Track';
-        const author = item.channel || item.uploader || 'YouTube';
-        let score = 0;
-        if (/-\s*Topic$/i.test(author) || /VEVO/i.test(author)) score += 3;
-        if (/\b(official\s*(audio|music\s*video|lyric)|lyrics?)\b/i.test(title)) score += 2;
-        if (duration >= 90 && duration <= 420) score += 1;
-
-        return {
-          id: item.id,
-          title,
-          author,
-          duration,
-          durationText: formatDuration(duration),
-          thumbnail: thumb,
-          _score: score,
-        };
-      })
-      .sort((a, b) => b._score - a._score)
-      .slice(0, 10)
-      .map(({ _score, ...rest }) => rest);
-
+    let results = await searchTracks(q);
+    if (results.length === 0) {
+      // Likely a misspelling: retry once with YouTube's suggested spelling.
+      const corrected = await suggestCorrectedQuery(q);
+      if (corrected) {
+        try {
+          results = await searchTracks(corrected);
+        } catch (_) {}
+      }
+    }
     res.json({ results });
   } catch (err) {
     console.error('Search error:', err.message);
@@ -763,6 +796,23 @@ function broadcastRoom(room, notice = null) {
   }
 }
 
+function deleteRoom(room) {
+  clearAutoAdvance(room);
+  clearPrepareBarrier(room);
+  if (room.cleanupTimer) {
+    clearTimeout(room.cleanupTimer);
+    room.cleanupTimer = null;
+  }
+  for (const member of room.members.values()) {
+    if (member.disconnectTimer) clearTimeout(member.disconnectTimer);
+  }
+  room.members.clear();
+  room.audio = null;
+  room.queue = [];
+  room.currentTrack = null;
+  rooms.delete(room.code);
+}
+
 function scheduleRoomCleanupIfEmpty(room) {
   if (room.cleanupTimer) {
     clearTimeout(room.cleanupTimer);
@@ -771,14 +821,18 @@ function scheduleRoomCleanupIfEmpty(room) {
   if (room.members.size === 0) {
     room.cleanupTimer = setTimeout(() => {
       if (room.members.size === 0) {
-        clearAutoAdvance(room);
-        rooms.delete(room.code);
+        deleteRoom(room);
       }
     }, ROOM_EMPTY_GRACE_MS);
   }
 }
 
-function removeMemberFromRoom(room, clientId, reason = null) {
+function removeMemberFromRoom(
+  room,
+  clientId,
+  reason = null,
+  { deleteWhenEmpty = false } = {},
+) {
   const member = room.members.get(clientId);
   if (!member) return;
   if (member.disconnectTimer) clearTimeout(member.disconnectTimer);
@@ -790,10 +844,26 @@ function removeMemberFromRoom(room, clientId, reason = null) {
     if (nextAny) room.hostClientId = nextAny.clientId;
   }
 
-  scheduleRoomCleanupIfEmpty(room);
-  if (room.members.size > 0) {
+  if (room.members.size === 0) {
+    // An explicit leave wipes the room immediately. The grace timer above
+    // is only for sockets that dropped without saying goodbye.
+    if (deleteWhenEmpty) deleteRoom(room);
+    else scheduleRoomCleanupIfEmpty(room);
+  } else {
     broadcastRoom(room, reason);
   }
+}
+
+// Detaches a socket from whatever room it is in, deleting that room when it
+// was the last member. Without this, creating or joining a second room left
+// a ghost room (with its queue and host slot) behind for up to 30 minutes.
+function detachSocketFromRoom(ws) {
+  if (!ws.roomCode) return;
+  const oldRoom = rooms.get(ws.roomCode);
+  if (oldRoom) {
+    removeMemberFromRoom(oldRoom, ws.clientId, null, { deleteWhenEmpty: true });
+  }
+  ws.roomCode = null;
 }
 
 const server = http.createServer(app);
@@ -917,6 +987,8 @@ wss.on('connection', (ws, req) => {
 
       const rawPin = String(msg.pin || '').trim().slice(0, 12);
       const code = generateRoomCode();
+      // Moving here from another room must not leave that one behind.
+      detachSocketFromRoom(ws);
       const room = {
         code,
         hostClientId: clientId,
@@ -1000,6 +1072,8 @@ wss.on('connection', (ws, req) => {
           ws.send(JSON.stringify({ type: 'error', message: 'Room is full.' }));
           return;
         }
+        // Only after the join is known to be valid: leave the previous room.
+        if (ws.roomCode && ws.roomCode !== code) detachSocketFromRoom(ws);
         room.members.set(clientId, {
           clientId,
           name,
@@ -1026,7 +1100,9 @@ wss.on('connection', (ws, req) => {
         if (room) {
           const member = room.members.get(ws.clientId);
           const name = member?.name || 'Someone';
-          removeMemberFromRoom(room, ws.clientId, `${name} left the room`);
+          removeMemberFromRoom(room, ws.clientId, `${name} left the room`, {
+            deleteWhenEmpty: true,
+          });
         }
       }
       ws.roomCode = null;

@@ -150,13 +150,11 @@ class HostServer {
     _autoplay = false;
     _localIp = await _detectLocalIp();
 
-    try {
-      _server = await HttpServer.bind(InternetAddress.anyIPv4, RoomCodeCodec.defaultPort, shared: true);
-      _port = RoomCodeCodec.defaultPort;
-    } catch (_) {
-      _server = await HttpServer.bind(InternetAddress.anyIPv4, 0, shared: true);
-      _port = _server!.port;
-    }
+    // A fresh port every time, so recreating a room produces a new code.
+    // It also stops two app instances from sharing one port: with
+    // `shared: true` the OS would hand incoming clients to either instance.
+    _server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
+    _port = _server!.port;
 
     _roomCode = RoomCodeCodec.encode(_localIp!, port: _port);
 
