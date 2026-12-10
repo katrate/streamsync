@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'package:network_info_plus/network_info_plus.dart';
 import '../models/track.dart';
+import 'local_ip_picker.dart';
 import 'room_code_codec.dart';
 import 'youtube_service.dart';
 
@@ -107,26 +108,27 @@ class HostServer {
   int get port => _port;
 
   Future<String> _detectLocalIp() async {
+    final candidates = <LocalAddressCandidate>[];
     try {
       final wifiIp = await NetworkInfo().getWifiIP();
-      if (wifiIp != null && wifiIp.isNotEmpty && !wifiIp.startsWith('127.')) {
-        return wifiIp;
+      if (wifiIp != null && wifiIp.isNotEmpty) {
+        candidates.add(LocalAddressCandidate('wi-fi', wifiIp));
       }
     } catch (_) {}
 
-    final interfaces = await NetworkInterface.list(
-      type: InternetAddressType.IPv4,
-      includeLoopback: false,
-    );
-    for (final iface in interfaces) {
-      for (final addr in iface.addresses) {
-        final ip = addr.address;
-        if (!ip.startsWith('127.') && !ip.startsWith('169.254.')) {
-          return ip;
+    try {
+      final interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+      );
+      for (final iface in interfaces) {
+        for (final addr in iface.addresses) {
+          candidates.add(LocalAddressCandidate(iface.name, addr.address));
         }
       }
-    }
-    return '127.0.0.1';
+    } catch (_) {}
+
+    return pickLocalRoomAddress(candidates) ?? '127.0.0.1';
   }
 
   void _addCors(HttpResponse res) {

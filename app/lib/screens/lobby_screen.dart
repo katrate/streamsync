@@ -319,6 +319,14 @@ class _LobbyScreenState extends State<LobbyScreen> {
                             ),
                           ],
                         ),
+                        const Padding(
+                          padding: EdgeInsets.only(top: 6),
+                          child: Text(
+                            'Cloud codes are 6 characters. Local Wi-Fi codes are longer.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 11, color: Color(0xFF737373)),
+                          ),
+                        ),
                         const SizedBox(height: 18),
                         Row(
                           children: [

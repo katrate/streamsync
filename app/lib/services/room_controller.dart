@@ -447,7 +447,10 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
         notifyListeners();
         return;
       }
-      _errorMessage = errMsg;
+      _errorMessage = errMsg.toLowerCase().contains('not found')
+          ? '$errMsg\nIf this is a Local Wi-Fi room, copy the full code from '
+                'the host — local codes are longer than 6 characters.'
+          : errMsg;
       _activeCode = null;
       _activeEndpoint = null;
       _roomState = null;

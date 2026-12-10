@@ -166,34 +166,40 @@ class _RoomScreenState extends State<RoomScreen> with SingleTickerProviderStateM
               ),
             ),
             const SizedBox(width: 10),
-            InkWell(
-              onTap: () => _showShareDialog(ctrl, code, state?.hasPin ?? false),
-              borderRadius: BorderRadius.circular(999),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF141414),
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (state?.hasPin ?? false) ...[
-                      const Icon(Icons.lock_rounded, size: 12, color: Color(0xFF94A0B8)),
-                      const SizedBox(width: 4),
-                    ],
-                    const Text(
-                      'ROOM ',
-                      style: TextStyle(fontSize: 11, color: Color(0xFF94A0B8)),
+            Flexible(
+              child: InkWell(
+                onTap: () => _showShareDialog(ctrl, code, state?.hasPin ?? false),
+                borderRadius: BorderRadius.circular(999),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF141414),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+                  ),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (state?.hasPin ?? false) ...[
+                          const Icon(Icons.lock_rounded, size: 12, color: Color(0xFF94A0B8)),
+                          const SizedBox(width: 4),
+                        ],
+                        const Text(
+                          'ROOM ',
+                          style: TextStyle(fontSize: 11, color: Color(0xFF94A0B8)),
+                        ),
+                        Text(
+                          code,
+                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(width: 6),
+                        const Icon(Icons.qr_code_rounded, size: 15, color: Color(0xFF94A0B8)),
+                      ],
                     ),
-                    Text(
-                      code,
-                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(width: 6),
-                    const Icon(Icons.qr_code_rounded, size: 15, color: Color(0xFF94A0B8)),
-                  ],
+                  ),
                 ),
               ),
             ),
