@@ -3,6 +3,18 @@ import 'package:streamsync_app/services/room_code_codec.dart';
 
 void main() {
   group('RoomCodeCodec', () {
+    test('normalizes codes read from the header or a phone keyboard', () {
+      expect(RoomCodeCodec.normalize(' ROOM 1HGE14A '), '1HGE14A');
+      expect(RoomCodeCodec.normalize('room: 1hge14a'), '1HGE14A');
+      expect(RoomCodeCodec.normalize('1HGE 14A'), '1HGE14A');
+      expect(RoomCodeCodec.normalize('1HGE14A\u20136RH'), '1HGE14A-6RH');
+      expect(RoomCodeCodec.normalize('192.168.1.5:8765'), '192.168.1.5:8765');
+    });
+
+    test('does not eat a real code that starts with ROOM', () {
+      expect(RoomCodeCodec.normalize('ROOMABC'), 'ROOMABC');
+    });
+
     test('default port still decodes to the 7-char local code', () {
       final code = RoomCodeCodec.encode('192.168.1.42');
       expect(code, '1HGE14A');

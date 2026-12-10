@@ -236,7 +236,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
         rawInput = roomParam.trim();
       }
     }
-    final trimmed = rawInput.toUpperCase();
+    final trimmed = RoomCodeCodec.normalize(rawInput);
 
     // 6-char codes connect to the Render cloud server (works from anywhere on Web, APK, EXE, IPA);
     // 7+ char codes or IP:PORT connect to a local Wi-Fi / hotspot P2P host.

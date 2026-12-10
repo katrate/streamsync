@@ -7,6 +7,20 @@ class HostEndpoint {
 class RoomCodeCodec {
   static const int defaultPort = 8765;
 
+  /// Cleans up a code typed by hand.
+  ///
+  /// The host header shows `ROOM 1HGE14A`, the share dialog spaces the digits
+  /// out, and mobile keyboards like to substitute en dashes. All of those are
+  /// still the same code, so strip the label/whitespace and fold the dash
+  /// variants before parsing.
+  static String normalize(String input) {
+    var value = input.trim().toUpperCase();
+    value = value.replaceFirst(RegExp(r'^ROOM[\s:=\-–—]+'), '');
+    value = value.replaceAll(RegExp(r'[\u2010-\u2015\u2212]'), '-');
+    value = value.replaceAll(RegExp(r'\s+'), '');
+    return value;
+  }
+
   static bool _isValidIpv4(String ip) {
     final parts = ip.split('.');
     if (parts.length != 4) return false;
