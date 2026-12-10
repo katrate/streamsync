@@ -999,8 +999,12 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     // Give the leave frame a moment to reach the server before closing.
     if (channel != null) {
       await Future<void>.delayed(const Duration(milliseconds: 200));
-      await sub?.cancel();
-      await channel.sink.close();
+      try {
+        await sub?.cancel();
+      } catch (_) {}
+      try {
+        await channel.sink.close();
+      } catch (_) {}
     }
 
     try {
