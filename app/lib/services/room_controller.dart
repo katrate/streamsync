@@ -50,6 +50,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
 
   bool _isConnected = false;
   bool _isLeavingSession = false;
+  Future<void>? _leaveInFlight;
   bool _isLoadingAudio = false;
   bool _pinPromptNeeded = false;
   String? _pinError;
@@ -158,6 +159,8 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<bool> createRoom(String name, {bool useCloud = true, String? pin}) async {
+    final leaving = _leaveInFlight;
+    if (leaving != null) await leaving;
     if (_activeCode != null || _channel != null) {
       await leaveRoom();
     }
@@ -212,6 +215,8 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<bool> joinRoom(String codeOrIp, String name, {String? pin}) async {
+    final leaving = _leaveInFlight;
+    if (leaving != null) await leaving;
     if (_activeCode != null || _channel != null) {
       await leaveRoom();
     }
@@ -935,7 +940,17 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     _notice = null;
   }
 
-  Future<void> leaveRoom() async {
+  Future<void> leaveRoom() {
+    final inFlight = _leaveInFlight;
+    if (inFlight != null) return inFlight;
+    final future = _leaveRoom();
+    _leaveInFlight = future;
+    return future.whenComplete(() {
+      if (identical(_leaveInFlight, future)) _leaveInFlight = null;
+    });
+  }
+
+  Future<void> _leaveRoom() async {
     final sub = _wsSub;
     final channel = _channel;
     _wsSub = null;
@@ -988,9 +1003,13 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
       await channel.sink.close();
     }
 
-    await audioHandler.clearTrack();
+    try {
+      await audioHandler.clearTrack();
+    } catch (_) {}
     if (_isHost) {
-      await hostServer.stop();
+      try {
+        await hostServer.stop();
+      } catch (_) {}
       _isHost = false;
     }
     _isLeavingSession = false;
