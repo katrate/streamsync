@@ -8,11 +8,12 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../models/track.dart';
 import 'audio_sync_handler.dart';
 import 'room_code_codec.dart';
+import 'room_transport.dart';
+import 'room_transport_factory.dart';
 import 'update_service.dart';
 import 'youtube_service.dart';
 
@@ -33,8 +34,10 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   String? _pendingCreateOrJoin; // 'create' or 'join'
   String? _pendingPin;
 
-  WebSocketChannel? _channel;
-  StreamSubscription? _wsSub;
+  final RoomTransportFactory _transportFactory;
+  RoomTransport? _transport;
+  StreamSubscription<Map<String, dynamic>>? _messageSub;
+  StreamSubscription<void>? _closedSub;
   Timer? _reconnectTimer;
   Timer? _pingTimer;
   Timer? _driftTimer;
@@ -65,7 +68,10 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   bool _isSearching = false;
   String? _searchError;
 
-  RoomController({required this.audioHandler}) {
+  RoomController({
+    required this.audioHandler,
+    RoomTransportFactory? transportFactory,
+  }) : _transportFactory = transportFactory ?? defaultRoomTransportFactory() {
     WidgetsBinding.instance.addObserver(this);
     _bindAudioCallbacks();
   }
@@ -155,7 +161,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && isInRoom) {
       if (!_isConnected) {
-        _connectWebSocket();
+        _connectTransport();
       } else {
         _send({
           'type': 'ping',
@@ -183,7 +189,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   Future<bool> createRoom(String name, {String? pin}) async {
     final leaving = _leaveInFlight;
     if (leaving != null) await leaving;
-    if (_activeCode != null || _channel != null) {
+    if (_activeCode != null || _transport != null) {
       await leaveRoom();
     }
     await setDisplayName(name);
@@ -211,14 +217,14 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     _activeCode = '......';
     _activeEndpoint = HostEndpoint(host, port);
     _pendingCreateOrJoin = 'create';
-    _connectWebSocket();
+    _connectTransport();
     return true;
   }
 
   Future<bool> joinRoom(String codeOrIp, String name, {String? pin}) async {
     final leaving = _leaveInFlight;
     if (leaving != null) await leaving;
-    if (_activeCode != null || _channel != null) {
+    if (_activeCode != null || _transport != null) {
       await leaveRoom();
     }
     await setDisplayName(name);
@@ -258,7 +264,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
       _activeCode = trimmed;
       _activeEndpoint = HostEndpoint(host, port);
       _pendingCreateOrJoin = 'join';
-      _connectWebSocket();
+      _connectTransport();
       notifyListeners();
       return true;
     }
@@ -275,66 +281,83 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     _activeCode = trimmed;
     _activeEndpoint = endpoint;
     _pendingCreateOrJoin = 'join';
-    _connectWebSocket();
+    _connectTransport();
     notifyListeners();
     return true;
   }
 
-  void _connectWebSocket() {
+  void _connectTransport() {
     if (_activeEndpoint == null) return;
-    _wsSub?.cancel();
-    _channel?.sink.close();
+    _dropTransport();
 
-    final useWss =
-        (_activeEndpoint!.port == 443) ||
-        (kIsWeb && Uri.base.scheme == 'https');
-    final scheme = useWss ? 'wss' : 'ws';
-    final portPart =
-        (_activeEndpoint!.port == 443 || _activeEndpoint!.port == 80)
-        ? ''
-        : ':${_activeEndpoint!.port}';
-    final uri = Uri.parse('$scheme://${_activeEndpoint!.ip}$portPart/ws');
-    try {
-      _channel = WebSocketChannel.connect(uri);
-      _wsSub = _channel!.stream.listen(
-        (raw) {
-          if (!_isConnected) {
-            _isConnected = true;
-            _reconnectAttempts = 0;
-            notifyListeners();
-          }
-          _handleMessage(raw as String);
-        },
-        onDone: _onSocketClosed,
-        onError: (_) => _onSocketClosed(),
-      );
-
-      _send({
-        'type': 'ping',
-        'clientTime': DateTime.now().millisecondsSinceEpoch,
-      });
-      if (_pendingCreateOrJoin == 'create') {
-        _pendingCreateOrJoin = 'join';
-        _send({
-          'type': 'create_room',
-          'clientId': _clientId,
-          'name': _displayName,
-          if (_pendingPin != null) 'pin': _pendingPin,
-        });
-      } else {
-        _send({
-          'type': 'join_room',
-          'clientId': _clientId,
-          'name': _displayName,
-          if (_isServerRoom && _activeCode != null) 'code': _activeCode,
-          if (_pendingPin != null) 'pin': _pendingPin,
-        });
+    final create = _pendingCreateOrJoin == 'create';
+    final transport = _transportFactory(
+      RoomTransportRequest(
+        create: create,
+        code: _activeCode,
+        clientId: _clientId,
+        displayName: _displayName,
+        pin: _pendingPin,
+        serverRoom: _isServerRoom,
+        endpoint: _activeEndpoint,
+      ),
+    );
+    _transport = transport;
+    _messageSub = transport.messages.listen((message) {
+      if (!_isConnected) {
+        _isConnected = true;
+        _reconnectAttempts = 0;
+        notifyListeners();
       }
+      _handleMessage(message);
+    }, onError: (_) => _onSocketClosed());
+    _closedSub = transport.closed.listen((_) => _onSocketClosed());
 
-      _startTimers();
-    } catch (e) {
-      _onSocketClosed();
+    unawaited(_openTransport(transport));
+
+    _send({
+      'type': 'ping',
+      'clientTime': DateTime.now().millisecondsSinceEpoch,
+    });
+    if (create) {
+      _pendingCreateOrJoin = 'join';
+      _send({
+        'type': 'create_room',
+        'clientId': _clientId,
+        'name': _displayName,
+        if (_pendingPin != null) 'pin': _pendingPin,
+      });
+    } else {
+      _send({
+        'type': 'join_room',
+        'clientId': _clientId,
+        'name': _displayName,
+        if (_isServerRoom && _activeCode != null) 'code': _activeCode,
+        if (_pendingPin != null) 'pin': _pendingPin,
+      });
     }
+
+    _startTimers();
+  }
+
+  Future<void> _openTransport(RoomTransport transport) async {
+    try {
+      await transport.connect();
+    } catch (_) {
+      if (identical(_transport, transport)) _onSocketClosed();
+    }
+  }
+
+  void _dropTransport() {
+    final transport = _transport;
+    final messageSub = _messageSub;
+    final closedSub = _closedSub;
+    _transport = null;
+    _messageSub = null;
+    _closedSub = null;
+    if (messageSub != null) unawaited(messageSub.cancel());
+    if (closedSub != null) unawaited(closedSub.cancel());
+    if (transport != null) unawaited(transport.close());
   }
 
   void _onSocketClosed() {
@@ -346,7 +369,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     final delaySec = min(pow(1.6, _reconnectAttempts).round(), 10);
     _reconnectAttempts++;
     _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(Duration(seconds: delaySec), _connectWebSocket);
+    _reconnectTimer = Timer(Duration(seconds: delaySec), _connectTransport);
   }
 
   void _startTimers() {
@@ -439,21 +462,10 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _send(Map<String, dynamic> payload) {
-    if (_channel != null) {
-      try {
-        _channel!.sink.add(jsonEncode(payload));
-      } catch (_) {}
-    }
+    _transport?.send(payload);
   }
 
-  void _handleMessage(String raw) {
-    Map<String, dynamic> msg;
-    try {
-      msg = Map<String, dynamic>.from(jsonDecode(raw) as Map);
-    } catch (_) {
-      return;
-    }
-
+  void _handleMessage(Map<String, dynamic> msg) {
     final type = msg['type'] as String? ?? '';
     if (type == 'error') {
       final errCode = msg['code'] as String? ?? '';
@@ -818,14 +830,12 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _sendFrame(List<int> prefix, List<int> payload) {
-    final sink = _channel?.sink;
-    if (sink == null) return;
+    final transport = _transport;
+    if (transport == null) return;
     final frame = BytesBuilder(copy: false)
       ..add(prefix)
       ..add(payload);
-    try {
-      sink.add(frame.takeBytes());
-    } catch (_) {}
+    transport.sendBinary(frame.takeBytes());
   }
 
   int _totalBytes(Map<String, String> headers) {
@@ -948,7 +958,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     if (clean.isEmpty) return;
     _pendingPin = clean;
     _pinError = null;
-    if (_isConnected && _channel != null) {
+    if (_isConnected && _transport != null) {
       _send({
         'type': 'join_room',
         'clientId': _clientId,
@@ -957,7 +967,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
         'pin': clean,
       });
     } else {
-      _connectWebSocket();
+      _connectTransport();
     }
   }
 
@@ -967,8 +977,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     _pendingPin = null;
     _activeCode = null;
     _activeEndpoint = null;
-    _channel?.sink.close();
-    _channel = null;
+    _dropTransport();
     _isConnected = false;
     notifyListeners();
   }
@@ -988,16 +997,18 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _leaveRoom() async {
-    final sub = _wsSub;
-    final channel = _channel;
-    _wsSub = null;
-    _channel = null;
+    final messageSub = _messageSub;
+    final closedSub = _closedSub;
+    final transport = _transport;
+    _messageSub = null;
+    _closedSub = null;
+    _transport = null;
     _isLeavingSession = true;
 
     // Tell the server before the socket goes away. An explicit leave deletes
     // the room immediately; a socket that just drops only has a grace timer.
     try {
-      channel?.sink.add(jsonEncode({'type': 'leave_room'}));
+      transport?.send({'type': 'leave_room'});
     } catch (_) {}
 
     _reconnectTimer?.cancel();
@@ -1034,13 +1045,23 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
 
     // Give the leave frame a moment to reach the server before closing.
-    if (channel != null) {
+    if (transport != null) {
       await Future<void>.delayed(const Duration(milliseconds: 200));
       try {
-        await sub?.cancel();
+        await messageSub?.cancel();
       } catch (_) {}
       try {
-        await channel.sink.close();
+        await closedSub?.cancel();
+      } catch (_) {}
+      try {
+        await transport.close();
+      } catch (_) {}
+    } else {
+      try {
+        await messageSub?.cancel();
+      } catch (_) {}
+      try {
+        await closedSub?.cancel();
       } catch (_) {}
     }
 
@@ -1063,8 +1084,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
       t.cancel();
     }
     _syncBurst.clear();
-    _wsSub?.cancel();
-    _channel?.sink.close();
+    _dropTransport();
     youtubeService.dispose();
     super.dispose();
   }
