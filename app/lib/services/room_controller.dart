@@ -2,15 +2,16 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
+
 import '../models/track.dart';
 import 'audio_sync_handler.dart';
-import 'host_server.dart';
 import 'room_code_codec.dart';
 import 'update_service.dart';
 import 'youtube_service.dart';
@@ -20,7 +21,6 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
 
   final AudioSyncHandler audioHandler;
   final YouTubeService youtubeService = YouTubeService();
-  final HostServer hostServer = HostServer();
   final UpdateService updateService = UpdateService();
 
   late String _clientId;
@@ -78,13 +78,15 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   bool get isInRoom => _activeCode != null && !_pinPromptNeeded;
   bool get pinPromptNeeded => _pinPromptNeeded;
   String? get pinError => _pinError;
-  bool get isHost => _isHost || (_roomState?.hostClientId == (_selfPublicId ?? _clientId));
-  bool get canControlPlayback => !(_roomState?.hostOnlyControls ?? false) || isHost;
+  bool get isHost =>
+      _isHost || (_roomState?.hostClientId == (_selfPublicId ?? _clientId));
+  bool get canControlPlayback =>
+      !(_roomState?.hostOnlyControls ?? false) || isHost;
+
   /// Always an https link, even for local rooms: scanning it opens the
   /// landing page, which hands the code to the installed app (or offers the
   /// download when it is missing).
-  String get inviteUrl =>
-      _activeCode == null || _activeCode!.isEmpty
+  String get inviteUrl => _activeCode == null || _activeCode!.isEmpty
       ? ''
       : 'https://$cloudHost/?room=$_activeCode';
   bool get isConnected => _isConnected;
@@ -99,14 +101,17 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
     final rng = Random.secure();
-    const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-';
+    const chars =
+        'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-';
     if (kIsWeb) {
       // Per-tab session ID on Web so opening an invite link in a new tab doesn't hijack the first tab.
-      _clientId = 'w_${List.generate(24, (_) => chars[rng.nextInt(chars.length)]).join()}';
+      _clientId =
+          'w_${List.generate(24, (_) => chars[rng.nextInt(chars.length)]).join()}';
     } else {
       var id = prefs.getString('streamsync_client_id');
       if (id == null || id.length < 16) {
-        id = 's_${List.generate(24, (_) => chars[rng.nextInt(chars.length)]).join()}';
+        id =
+            's_${List.generate(24, (_) => chars[rng.nextInt(chars.length)]).join()}';
         await prefs.setString('streamsync_client_id', id);
       }
       _clientId = id;
@@ -118,10 +123,16 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
 
   void _bindAudioCallbacks() {
     audioHandler.onRoomPlay = () {
-      _send({'type': 'play', 'position': audioHandler.player.position.inMilliseconds / 1000.0});
+      _send({
+        'type': 'play',
+        'position': audioHandler.player.position.inMilliseconds / 1000.0,
+      });
     };
     audioHandler.onRoomPause = () {
-      _send({'type': 'pause', 'position': audioHandler.player.position.inMilliseconds / 1000.0});
+      _send({
+        'type': 'pause',
+        'position': audioHandler.player.position.inMilliseconds / 1000.0,
+      });
     };
     audioHandler.onRoomNext = () => _send({'type': 'next_track'});
     audioHandler.onRoomSeek = (pos) {
@@ -132,7 +143,8 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
       _send({'type': 'track_ended', 'trackId': trackId});
     };
     audioHandler.player.playerStateStream.listen((ps) {
-      if (_isLoadingAudio && (ps.playing || ps.processingState == ProcessingState.ready)) {
+      if (_isLoadingAudio &&
+          (ps.playing || ps.processingState == ProcessingState.ready)) {
         _isLoadingAudio = false;
         notifyListeners();
       }
@@ -145,7 +157,10 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
       if (!_isConnected) {
         _connectWebSocket();
       } else {
-        _send({'type': 'ping', 'clientTime': DateTime.now().millisecondsSinceEpoch});
+        _send({
+          'type': 'ping',
+          'clientTime': DateTime.now().millisecondsSinceEpoch,
+        });
         _send({'type': 'sync_request'});
       }
     }
@@ -158,7 +173,14 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  Future<bool> createRoom(String name, {bool useCloud = true, String? pin}) async {
+  /// Shows a startup/join failure in the lobby instead of leaving the tap
+  /// silently doing nothing.
+  void setErrorMessage(String message) {
+    _errorMessage = message;
+    notifyListeners();
+  }
+
+  Future<bool> createRoom(String name, {String? pin}) async {
     final leaving = _leaveInFlight;
     if (leaving != null) await leaving;
     if (_activeCode != null || _channel != null) {
@@ -173,45 +195,24 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     _pendingPin = cleanPin.isEmpty ? null : cleanPin;
     notifyListeners();
 
-    if (kIsWeb || useCloud) {
-      final String host;
-      final int port;
-      if (kIsWeb) {
-        host = Uri.base.host.isEmpty ? cloudHost : Uri.base.host;
-        port = Uri.base.hasPort
-            ? Uri.base.port
-            : (Uri.base.scheme == 'https' ? 443 : 80);
-      } else {
-        host = cloudHost;
-        port = 443;
-      }
-      _isHost = true;
-      _isServerRoom = true;
-      _activeCode = '......';
-      _activeEndpoint = HostEndpoint(host, port);
-      _pendingCreateOrJoin = 'create';
-      _connectWebSocket();
-      return true;
+    final String host;
+    final int port;
+    if (kIsWeb) {
+      host = Uri.base.host.isEmpty ? cloudHost : Uri.base.host;
+      port = Uri.base.hasPort
+          ? Uri.base.port
+          : (Uri.base.scheme == 'https' ? 443 : 80);
+    } else {
+      host = cloudHost;
+      port = 443;
     }
-
-    try {
-      final code = await hostServer.start(
-        hostClientId: _clientId,
-        youtubeService: youtubeService,
-        pin: _pendingPin,
-      );
-      _isHost = true;
-      _isServerRoom = false;
-      _activeCode = code;
-      _activeEndpoint = HostEndpoint('127.0.0.1', hostServer.port);
-      _pendingCreateOrJoin = 'join';
-      _connectWebSocket();
-      return true;
-    } catch (e) {
-      _errorMessage = 'Could not start room host: $e';
-      notifyListeners();
-      return false;
-    }
+    _isHost = true;
+    _isServerRoom = true;
+    _activeCode = '......';
+    _activeEndpoint = HostEndpoint(host, port);
+    _pendingCreateOrJoin = 'create';
+    _connectWebSocket();
+    return true;
   }
 
   Future<bool> joinRoom(String codeOrIp, String name, {String? pin}) async {
@@ -284,9 +285,12 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     _wsSub?.cancel();
     _channel?.sink.close();
 
-    final useWss = (_activeEndpoint!.port == 443) || (kIsWeb && Uri.base.scheme == 'https');
+    final useWss =
+        (_activeEndpoint!.port == 443) ||
+        (kIsWeb && Uri.base.scheme == 'https');
     final scheme = useWss ? 'wss' : 'ws';
-    final portPart = (_activeEndpoint!.port == 443 || _activeEndpoint!.port == 80)
+    final portPart =
+        (_activeEndpoint!.port == 443 || _activeEndpoint!.port == 80)
         ? ''
         : ':${_activeEndpoint!.port}';
     final uri = Uri.parse('$scheme://${_activeEndpoint!.ip}$portPart/ws');
@@ -305,7 +309,10 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
         onError: (_) => _onSocketClosed(),
       );
 
-      _send({'type': 'ping', 'clientTime': DateTime.now().millisecondsSinceEpoch});
+      _send({
+        'type': 'ping',
+        'clientTime': DateTime.now().millisecondsSinceEpoch,
+      });
       if (_pendingCreateOrJoin == 'create') {
         _pendingCreateOrJoin = 'join';
         _send({
@@ -344,7 +351,10 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
 
   void _startTimers() {
     _pingTimer?.cancel();
-    _pingTimer = Timer.periodic(const Duration(seconds: 10), (_) => _sendPing());
+    _pingTimer = Timer.periodic(
+      const Duration(seconds: 10),
+      (_) => _sendPing(),
+    );
 
     // The `serverTime` shipped in `joined`/`room_state` is stamped before the
     // message leaves the server, so it is biased by the whole one-way delay.
@@ -356,12 +366,18 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     _driftTimer?.cancel();
-    _driftTimer = Timer.periodic(const Duration(seconds: 1), (_) => _correctDrift());
+    _driftTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _correctDrift(),
+    );
   }
 
   void _sendPing() {
     if (!_isConnected) return;
-    _send({'type': 'ping', 'clientTime': DateTime.now().millisecondsSinceEpoch});
+    _send({
+      'type': 'ping',
+      'clientTime': DateTime.now().millisecondsSinceEpoch,
+    });
   }
 
   /// Converge on the room's position without audible jumps: sub-second drift
@@ -411,7 +427,9 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
         unawaited(audioHandler.setRate(1.0));
       }
       unawaited(
-        audioHandler.localSeek(Duration(milliseconds: (expected * 1000).round())),
+        audioHandler.localSeek(
+          Duration(milliseconds: (expected * 1000).round()),
+        ),
       );
       return;
     }
@@ -442,7 +460,9 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
       final errMsg = msg['message'] as String? ?? 'Connection error';
       if (errCode == 'PIN_REQUIRED' || errCode == 'INVALID_PIN') {
         _pinPromptNeeded = true;
-        _pinError = errCode == 'INVALID_PIN' ? 'Incorrect PIN. Please try again.' : null;
+        _pinError = errCode == 'INVALID_PIN'
+            ? 'Incorrect PIN. Please try again.'
+            : null;
         _errorMessage = null;
         notifyListeners();
         return;
@@ -452,9 +472,9 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
         notifyListeners();
         return;
       }
+      final attemptedCode = _activeCode ?? '';
       _errorMessage = errMsg.toLowerCase().contains('not found')
-          ? '$errMsg\nIf this is a Local Wi-Fi room, copy the full code from '
-                'the host — local codes are longer than 6 characters.'
+          ? '$errMsg${attemptedCode.length > 6 ? '\nIf this is a Local Wi-Fi room, copy the full code from the host - local codes are longer than 6 characters.' : ''}'
           : errMsg;
       _activeCode = null;
       _activeEndpoint = null;
@@ -469,7 +489,8 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
       final rtt = DateTime.now().millisecondsSinceEpoch - clientTime;
       if (rtt >= 0 && rtt <= _bestRttMs + 80) {
         if (rtt < _bestRttMs) _bestRttMs = rtt;
-        _clockOffsetMs = (serverTime + rtt ~/ 2) - DateTime.now().millisecondsSinceEpoch;
+        _clockOffsetMs =
+            (serverTime + rtt ~/ 2) - DateTime.now().millisecondsSinceEpoch;
       }
       return;
     }
@@ -484,7 +505,8 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
       if (stateJson is Map) {
         final state = RoomState.fromJson(Map<String, dynamic>.from(stateJson));
         if (state.serverTimeMs > 0) {
-          _clockOffsetMs = state.serverTimeMs - DateTime.now().millisecondsSinceEpoch;
+          _clockOffsetMs =
+              state.serverTimeMs - DateTime.now().millisecondsSinceEpoch;
         }
         _roomState = state;
         _activeCode = state.code.isNotEmpty ? state.code : _activeCode;
@@ -614,7 +636,9 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     } else {
       final currentSec = audioHandler.player.position.inMilliseconds / 1000.0;
       if ((currentSec - expectedPos).abs() > 1.2) {
-        await audioHandler.localSeek(Duration(milliseconds: (expectedPos * 1000).round()));
+        await audioHandler.localSeek(
+          Duration(milliseconds: (expectedPos * 1000).round()),
+        );
       }
       if (state.isPlaying && !audioHandler.player.playing) {
         unawaited(audioHandler.localPlay());
@@ -731,8 +755,10 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
       // The relay's bytes are played by every other device in the room (iOS
       // has no WebM support), so upload AAC even when this device is Windows
       // and plays Opus locally.
-      final streamUrl =
-          await youtubeService.resolveAudioUrl(track.id, preferAac: true);
+      final streamUrl = await youtubeService.resolveAudioUrl(
+        track.id,
+        preferAac: true,
+      );
       final client = http.Client();
       try {
         final request = http.Request('GET', Uri.parse(streamUrl));
@@ -863,21 +889,28 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  void playTrack(TrackItem track) => _send({'type': 'play_track', 'track': track.toJson()});
-  void playFromQueue(int index) => _send({'type': 'play_from_queue', 'index': index});
-  void addToQueue(TrackItem track) => _send({'type': 'add_to_queue', 'track': track.toJson()});
-  void removeFromQueue(int index) => _send({'type': 'remove_from_queue', 'index': index});
+  void playTrack(TrackItem track) =>
+      _send({'type': 'play_track', 'track': track.toJson()});
+  void playFromQueue(int index) =>
+      _send({'type': 'play_from_queue', 'index': index});
+  void addToQueue(TrackItem track) =>
+      _send({'type': 'add_to_queue', 'track': track.toJson()});
+  void removeFromQueue(int index) =>
+      _send({'type': 'remove_from_queue', 'index': index});
   void reorderQueue(int oldIndex, int newIndex) => _send({
-        'type': 'reorder_queue',
-        'oldIndex': oldIndex,
-        'newIndex': newIndex,
-      });
+    'type': 'reorder_queue',
+    'oldIndex': oldIndex,
+    'newIndex': newIndex,
+  });
 
-  void setHostOnlyControls(bool enabled) => _send({'type': 'set_host_only', 'enabled': enabled});
+  void setHostOnlyControls(bool enabled) =>
+      _send({'type': 'set_host_only', 'enabled': enabled});
 
   void cycleLoopMode() {
     final current = _roomState?.loopMode ?? 'off';
-    final next = current == 'off' ? 'queue' : (current == 'queue' ? 'track' : 'off');
+    final next = current == 'off'
+        ? 'queue'
+        : (current == 'queue' ? 'track' : 'off');
     _send({'type': 'set_loop_mode', 'mode': next});
   }
 
@@ -885,6 +918,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     final current = _roomState?.autoplay ?? false;
     _send({'type': 'set_autoplay', 'enabled': !current});
   }
+
   void togglePlayPause() {
     final state = _roomState;
     if (state == null || state.currentTrack == null) return;
@@ -900,7 +934,10 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
   void nextTrack() => _send({'type': 'next_track'});
 
   void syncNow() {
-    _send({'type': 'ping', 'clientTime': DateTime.now().millisecondsSinceEpoch});
+    _send({
+      'type': 'ping',
+      'clientTime': DateTime.now().millisecondsSinceEpoch,
+    });
     _send({'type': 'sync_request'});
     _notice = 'Synced with room';
     notifyListeners();
@@ -1010,12 +1047,7 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     try {
       await audioHandler.clearTrack();
     } catch (_) {}
-    if (_isHost) {
-      try {
-        await hostServer.stop();
-      } catch (_) {}
-      _isHost = false;
-    }
+    _isHost = false;
     _isLeavingSession = false;
     notifyListeners();
   }
@@ -1033,7 +1065,6 @@ class RoomController extends ChangeNotifier with WidgetsBindingObserver {
     _syncBurst.clear();
     _wsSub?.cancel();
     _channel?.sink.close();
-    hostServer.stop();
     youtubeService.dispose();
     super.dispose();
   }

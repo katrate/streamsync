@@ -1,15 +1,20 @@
-import 'dart:async';
-
 import 'package:app_links/app_links.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
+
 import 'screens/lobby_screen.dart';
 import 'screens/room_screen.dart';
+import 'services/android_invite_links.dart';
 import 'services/audio_sync_handler.dart';
+import 'services/invite_link_inbox.dart';
 import 'services/room_controller.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Subscribe before the slow startup work below. A cold start that arrives
+  // through an invite must not lose its link while audio_service starts.
+  final invites = InviteLinkInbox(_inviteSources())..start();
 
   final audioHandler = await AudioService.init(
     builder: () => AudioSyncHandler(),
@@ -23,41 +28,49 @@ Future<void> main() async {
 
   final controller = RoomController(audioHandler: audioHandler);
   await controller.init();
-  _bindDeepLinks(controller);
+  invites.bind((code) => _joinFromInvite(controller, code));
 
   runApp(StreamSyncApp(controller: controller));
 }
 
-/// Handles `streamsync://join?code=<room>` — the invite QR and link open the
-/// website's landing page, which hands the code to the app (or offers the
-/// download when the app is not installed yet).
-void _bindDeepLinks(RoomController controller) {
-  final links = AppLinks();
-  String? lastCode;
-  var lastHandledAt = DateTime.fromMillisecondsSinceEpoch(0);
-
-  Future<void> handle(Uri? uri) async {
-    if (uri == null || uri.scheme != 'streamsync') return;
-    final code = (uri.queryParameters['code'] ?? '').trim();
-    if (code.isEmpty) return;
-    // The stream and getInitialLink() can both report the cold-start link.
-    final now = DateTime.now();
-    if (code == lastCode && now.difference(lastHandledAt) < const Duration(seconds: 5)) {
-      return;
-    }
-    lastCode = code;
-    lastHandledAt = now;
-    try {
-      if (controller.isInRoom) {
-        if (controller.activeCode == code) return;
-        await controller.leaveRoom();
-      }
-      await controller.joinRoom(code, controller.displayName);
-    } catch (_) {}
+/// The invite QR points at the landing page, which hands the code to the app
+/// as `streamsync://join?code=<room>`. Android also gets a second source from
+/// MainActivity because audio_service's cached engine can swallow the launch
+/// intent on its own.
+List<InviteLinkSource> _inviteSources() {
+  final appLinks = AppLinks();
+  final sources = <InviteLinkSource>[
+    InviteLinkSource(
+      links: appLinks.uriLinkStream,
+      initialLink: appLinks.getInitialLink,
+    ),
+  ];
+  if (AndroidInviteLinks.isAvailable) {
+    sources.add(
+      InviteLinkSource(
+        links: AndroidInviteLinks.links,
+        initialLink: AndroidInviteLinks.getLaunchLink,
+      ),
+    );
   }
+  return sources;
+}
 
-  links.uriLinkStream.listen(handle, onError: (_) {});
-  links.getInitialLink().then(handle, onError: (_) {});
+Future<void> _joinFromInvite(RoomController controller, String code) async {
+  try {
+    if (controller.isInRoom) {
+      if (controller.activeCode == code) return;
+      await controller.leaveRoom();
+    }
+    final joined = await controller.joinRoom(code, controller.displayName);
+    if (!joined) {
+      controller.setErrorMessage(
+        controller.errorMessage ?? 'Could not join the invited room.',
+      );
+    }
+  } catch (e) {
+    controller.setErrorMessage('Could not join room $code: $e');
+  }
 }
 
 class StreamSyncApp extends StatelessWidget {
@@ -99,13 +112,18 @@ class StreamSyncApp extends StatelessWidget {
             borderRadius: BorderRadius.circular(12),
             borderSide: const BorderSide(color: Color(0xFFFFFFFF)),
           ),
-          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 14,
+            vertical: 12,
+          ),
         ),
         elevatedButtonTheme: ElevatedButtonThemeData(
           style: ElevatedButton.styleFrom(
             backgroundColor: const Color(0xFFFFFFFF),
             foregroundColor: const Color(0xFF000000),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
             textStyle: const TextStyle(fontWeight: FontWeight.w700),
           ),
         ),
@@ -113,7 +131,9 @@ class StreamSyncApp extends StatelessWidget {
           style: FilledButton.styleFrom(
             backgroundColor: const Color(0xFF1F1F1F),
             foregroundColor: const Color(0xFFFFFFFF),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
             textStyle: const TextStyle(fontWeight: FontWeight.w600),
           ),
         ),

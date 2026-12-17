@@ -37,7 +37,7 @@
   <h1>StreamSync</h1>
   <p id="status">Loading&hellip;</p>
   <p class="code" id="roomCode" hidden></p>
-  <button class="btn primary" id="openBtn" hidden>Open StreamSync</button>
+  <a class="btn primary" id="openBtn" hidden>Open StreamSync</a>
   <a class="btn ghost" id="dlBtn" hidden>Download app</a>
   <p class="hint" id="hint"></p>
   <noscript>
@@ -50,6 +50,7 @@
   // The website frontend is gone: this page only hands the room code to the
   // installed app, or downloads the latest GitHub release when it is missing.
   var GH = 'https://github.com/katrate/streamsync/releases/latest/download/';
+  var PACKAGE = 'com.streamsync.streamsync_app';
   var ASSETS = {
     windows: 'StreamSync-Windows-Setup.exe',
     android: 'StreamSync-Android.apk',
@@ -73,22 +74,30 @@
   var dlBtn = document.getElementById('dlBtn');
   var hintEl = document.getElementById('hint');
 
-  var deepLink = 'streamsync://join?code=' + encodeURIComponent(code);
+  var encodedCode = encodeURIComponent(code);
+  var deepLink = 'streamsync://join?code=' + encodedCode;
   var dlUrl = GH + (ASSETS[platform] || '');
-  var autoDlDone = false;
-  var stopAuto = false;
-  var timers = [];
+
+  // Chrome on Android blocks custom-scheme navigation from an iframe, and can
+  // drop the URL when it hands the link to the app. A real anchor with an
+  // explicit intent:// URL launches the app from a user gesture and keeps the
+  // room code in the intent data.
+  var intentLink = '';
+  if (platform === 'android' && ASSETS.android) {
+    intentLink = 'intent://join?code=' + encodedCode +
+      '#Intent;scheme=streamsync;package=' + PACKAGE +
+      ';S.browser_fallback_url=' + encodeURIComponent(dlUrl) + ';end';
+  }
 
   if (code) {
-    statusEl.textContent = 'Opening room ' + code + ' in the StreamSync app\u2026';
+    statusEl.textContent = 'Tap Open StreamSync to join room ' + code + '.';
     codeEl.textContent = code;
     codeEl.hidden = false;
+    openBtn.href = platform === 'android' && intentLink ? intentLink : deepLink;
+    openBtn.hidden = false;
   } else {
     statusEl.textContent = 'Get the StreamSync app to listen together in sync.';
   }
-
-  openBtn.hidden = false;
-  openBtn.addEventListener('click', function () { attemptOpen(); });
 
   hintEl.innerHTML = '<a class="inline" href="https://github.com/katrate/streamsync/releases/latest">GitHub Releases</a>';
   if (platform === 'ios') {
@@ -96,65 +105,22 @@
     dlBtn.textContent = 'Download for iPhone / iPad';
     dlBtn.href = dlUrl;
     hintEl.innerHTML += '<br>iPhone/iPad: install the .ipa from a computer (AltStore, Sideloadly or Xcode), then scan again.';
-    dlBtn.addEventListener('click', function (e) { e.preventDefault(); autoDlDone = true; location.href = dlUrl; });
+    dlBtn.addEventListener('click', function (e) { e.preventDefault(); location.href = dlUrl; });
   } else if (ASSETS[platform]) {
     dlBtn.hidden = false;
     dlBtn.textContent = 'Download for ' + LABELS[platform];
     dlBtn.href = dlUrl;
-    dlBtn.addEventListener('click', function (e) { e.preventDefault(); autoDlDone = true; location.href = dlUrl; });
+    dlBtn.addEventListener('click', function (e) { e.preventDefault(); location.href = dlUrl; });
   } else {
     dlBtn.hidden = false;
     dlBtn.textContent = 'Download latest release';
     dlBtn.href = 'https://github.com/katrate/streamsync/releases/latest';
-    dlBtn.addEventListener('click', function () { autoDlDone = true; });
   }
 
-  function attemptOpen() {
-    // Hidden iframe: a scheme this browser cannot resolve must never navigate
-    // this page away, or the download fallback would be lost.
-    try {
-      var f = document.createElement('iframe');
-      f.style.display = 'none';
-      f.src = deepLink;
-      document.body.appendChild(f);
-      setTimeout(function () { if (f.parentNode) f.parentNode.removeChild(f); }, 5000);
-    } catch (e) {}
+  if (code) {
+    hintEl.innerHTML += '<br>If the app does not open, enter code <strong>' +
+      code.replace(/[^A-Za-z0-9-]/g, '') + '</strong> on the join screen.';
   }
-
-  function clearTimers() {
-    timers.forEach(clearTimeout);
-    timers = [];
-  }
-
-  function giveUpAndDownload() {
-    if (stopAuto || autoDlDone || !code) return;
-    if (platform === 'ios' || !ASSETS[platform]) return; // nothing sensible to auto-run
-    try {
-      if (sessionStorage.getItem('ss_dl') === '1') return; // already downloaded this visit
-      sessionStorage.setItem('ss_dl', '1');
-    } catch (e) {}
-    autoDlDone = true;
-    statusEl.textContent = 'StreamSync isn\u2019t installed \u2014 downloading the latest version\u2026';
-    location.href = dlUrl;
-  }
-
-  // Any sign of the user acting (or the app taking over the screen) cancels
-  // the automatic download - it only fires when nothing else happened.
-  window.addEventListener('blur', function () { stopAuto = true; clearTimers(); });
-  document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState !== 'visible') {
-      stopAuto = true;
-      clearTimers();
-      statusEl.textContent = 'Opening StreamSync\u2026';
-    }
-  });
-
-  timers.push(setTimeout(attemptOpen, 400));
-  timers.push(setTimeout(function () {
-    if (stopAuto) return;
-    attemptOpen();
-    timers.push(setTimeout(giveUpAndDownload, 2600));
-  }, 1500));
 })();
 </script>
 </body>

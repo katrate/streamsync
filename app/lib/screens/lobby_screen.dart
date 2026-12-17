@@ -1,5 +1,5 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+
 import '../services/room_controller.dart';
 
 class LobbyScreen extends StatefulWidget {
@@ -20,7 +20,9 @@ class _LobbyScreenState extends State<LobbyScreen> {
   @override
   void initState() {
     super.initState();
-    _nameController = TextEditingController(text: widget.controller.displayName);
+    _nameController = TextEditingController(
+      text: widget.controller.displayName,
+    );
     final inviteRoom = Uri.base.queryParameters['room'];
     if (inviteRoom != null && inviteRoom.trim().isNotEmpty) {
       _codeController.text = inviteRoom.trim().toUpperCase();
@@ -35,11 +37,10 @@ class _LobbyScreenState extends State<LobbyScreen> {
     super.dispose();
   }
 
-  Future<void> _onCreateRoom({bool useCloud = true}) async {
+  Future<void> _onCreateRoom() async {
     setState(() => _isBusy = true);
     await widget.controller.createRoom(
       _nameController.text,
-      useCloud: useCloud,
       pin: _createPinController.text,
     );
     if (mounted) setState(() => _isBusy = false);
@@ -84,7 +85,10 @@ class _LobbyScreenState extends State<LobbyScreen> {
                 children: [
                   Icon(Icons.lock_rounded, size: 20, color: Colors.white),
                   SizedBox(width: 8),
-                  Text('Room PIN Required', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                  Text(
+                    'Room PIN Required',
+                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                  ),
                 ],
               ),
               content: Column(
@@ -111,7 +115,10 @@ class _LobbyScreenState extends State<LobbyScreen> {
                     const SizedBox(height: 8),
                     Text(
                       widget.controller.pinError!,
-                      style: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 12.5),
+                      style: const TextStyle(
+                        color: Color(0xFFFCA5A5),
+                        fontSize: 12.5,
+                      ),
                     ),
                   ],
                 ],
@@ -164,15 +171,23 @@ class _LobbyScreenState extends State<LobbyScreen> {
                       final progress = updateService.downloadProgress;
                       return Container(
                         margin: const EdgeInsets.only(bottom: 14),
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 12,
+                        ),
                         decoration: BoxDecoration(
                           color: const Color(0xFF121212),
                           borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: Colors.white.withValues(alpha: 0.2)),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.2),
+                          ),
                         ),
                         child: Row(
                           children: [
-                            const Icon(Icons.system_update_rounded, color: Colors.white),
+                            const Icon(
+                              Icons.system_update_rounded,
+                              color: Colors.white,
+                            ),
                             const SizedBox(width: 10),
                             Expanded(
                               child: Column(
@@ -182,14 +197,20 @@ class _LobbyScreenState extends State<LobbyScreen> {
                                     busy
                                         ? 'Updating to ${info.versionTag}'
                                         : 'Update available (${info.versionTag})',
-                                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 13.5,
+                                    ),
                                   ),
                                   Text(
                                     status ??
                                         (info.localFilePath != null
                                             ? 'Downloaded and ready to install'
                                             : 'New release ready on GitHub'),
-                                    style: const TextStyle(fontSize: 11.5, color: Color(0xFFA3A3A3)),
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      color: Color(0xFFA3A3A3),
+                                    ),
                                   ),
                                   if (progress != null) ...[
                                     const SizedBox(height: 6),
@@ -207,18 +228,27 @@ class _LobbyScreenState extends State<LobbyScreen> {
                             ),
                             const SizedBox(width: 8),
                             ElevatedButton(
-                              onPressed: busy ? null : updateService.installOrOpenUpdate,
+                              onPressed: busy
+                                  ? null
+                                  : updateService.installOrOpenUpdate,
                               style: ElevatedButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(horizontal: 12),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                ),
                                 minimumSize: const Size(0, 34),
                               ),
                               child: busy
                                   ? const SizedBox(
                                       width: 14,
                                       height: 14,
-                                      child: CircularProgressIndicator(strokeWidth: 2),
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
                                     )
-                                  : const Text('Update', style: TextStyle(fontSize: 12)),
+                                  : const Text(
+                                      'Update',
+                                      style: TextStyle(fontSize: 12),
+                                    ),
                             ),
                           ],
                         ),
@@ -230,7 +260,9 @@ class _LobbyScreenState extends State<LobbyScreen> {
                     decoration: BoxDecoration(
                       color: const Color(0xFF0D0D0D),
                       borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.1),
+                      ),
                     ),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
@@ -261,12 +293,18 @@ class _LobbyScreenState extends State<LobbyScreen> {
                                 children: [
                                   Text(
                                     'StreamSync',
-                                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+                                    style: TextStyle(
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.w700,
+                                    ),
                                   ),
                                   SizedBox(height: 2),
                                   Text(
                                     'Play together on every phone',
-                                    style: TextStyle(fontSize: 13, color: Color(0xFF94A0B8)),
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: Color(0xFF94A0B8),
+                                    ),
                                   ),
                                 ],
                               ),
@@ -297,7 +335,8 @@ class _LobbyScreenState extends State<LobbyScreen> {
                             Expanded(
                               child: TextField(
                                 controller: _codeController,
-                                textCapitalization: TextCapitalization.characters,
+                                textCapitalization:
+                                    TextCapitalization.characters,
                                 textAlign: TextAlign.center,
                                 style: const TextStyle(
                                   letterSpacing: 2.0,
@@ -322,23 +361,37 @@ class _LobbyScreenState extends State<LobbyScreen> {
                         const Padding(
                           padding: EdgeInsets.only(top: 6),
                           child: Text(
-                            'Cloud codes are 6 characters. Local Wi-Fi codes are longer.',
+                            'Enter the room code from your host.',
                             textAlign: TextAlign.center,
-                            style: TextStyle(fontSize: 11, color: Color(0xFF737373)),
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Color(0xFF737373),
+                            ),
                           ),
                         ),
                         const SizedBox(height: 18),
                         Row(
                           children: [
-                            Expanded(child: Divider(color: Colors.white.withValues(alpha: 0.1))),
+                            Expanded(
+                              child: Divider(
+                                color: Colors.white.withValues(alpha: 0.1),
+                              ),
+                            ),
                             const Padding(
                               padding: EdgeInsets.symmetric(horizontal: 12),
                               child: Text(
                                 'or create a room',
-                                style: TextStyle(fontSize: 12, color: Color(0xFF94A0B8)),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: Color(0xFF94A0B8),
+                                ),
                               ),
                             ),
-                            Expanded(child: Divider(color: Colors.white.withValues(alpha: 0.1))),
+                            Expanded(
+                              child: Divider(
+                                color: Colors.white.withValues(alpha: 0.1),
+                              ),
+                            ),
                           ],
                         ),
                         const SizedBox(height: 14),
@@ -350,12 +403,15 @@ class _LobbyScreenState extends State<LobbyScreen> {
                           decoration: const InputDecoration(
                             hintText: 'Set Room PIN (optional)',
                             counterText: '',
-                            prefixIcon: Icon(Icons.lock_outline_rounded, size: 19),
+                            prefixIcon: Icon(
+                              Icons.lock_outline_rounded,
+                              size: 19,
+                            ),
                           ),
                         ),
                         const SizedBox(height: 12),
                         ElevatedButton(
-                          onPressed: _isBusy ? null : () => _onCreateRoom(useCloud: true),
+                          onPressed: _isBusy ? null : _onCreateRoom,
                           style: ElevatedButton.styleFrom(
                             minimumSize: const Size.fromHeight(48),
                           ),
@@ -363,34 +419,33 @@ class _LobbyScreenState extends State<LobbyScreen> {
                               ? const SizedBox(
                                   width: 20,
                                   height: 20,
-                                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.black,
+                                  ),
                                 )
                               : const Text('Create Room'),
                         ),
-                        if (!kIsWeb) ...[
-                          const SizedBox(height: 10),
-                          OutlinedButton(
-                            onPressed: _isBusy ? null : () => _onCreateRoom(useCloud: false),
-                            style: OutlinedButton.styleFrom(
-                              minimumSize: const Size.fromHeight(44),
-                              side: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
-                            ),
-                            child: const Text('Create Local Wi-Fi Room'),
-                          ),
-                        ],
                         if (error != null) ...[
                           const SizedBox(height: 16),
                           Container(
                             padding: const EdgeInsets.all(10),
                             decoration: BoxDecoration(
-                              color: const Color(0xFFEF4444).withValues(alpha: 0.12),
+                              color: const Color(0xFFEF4444)
+                                  .withValues(alpha: 0.12),
                               borderRadius: BorderRadius.circular(10),
-                              border: Border.all(color: const Color(0xFFEF4444).withValues(alpha: 0.3)),
+                              border: Border.all(
+                                color: const Color(0xFFEF4444)
+                                    .withValues(alpha: 0.3),
+                              ),
                             ),
                             child: Text(
                               error,
                               textAlign: TextAlign.center,
-                              style: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 13),
+                              style: const TextStyle(
+                                color: Color(0xFFFCA5A5),
+                                fontSize: 13,
+                              ),
                             ),
                           ),
                         ],

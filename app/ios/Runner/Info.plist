@@ -27,7 +27,7 @@
 		<string>audio</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>StreamSync needs local network access to host or join synchronized music rooms on your Wi-Fi or hotspot.</string>
+	<string>StreamSync needs local network access to join synchronized music rooms on your Wi-Fi or hotspot.</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
